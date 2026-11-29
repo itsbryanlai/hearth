@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pending-push-review"
+description = "Enables the pending_push_review command without any pre-configured scope."
+commands.allow = ["pending_push_review"]
+
+[[permission]]
+identifier = "deny-pending-push-review"
+description = "Denies the pending_push_review command without any pre-configured scope."
+commands.deny = ["pending_push_review"]

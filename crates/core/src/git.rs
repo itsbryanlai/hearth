@@ -2,6 +2,7 @@
 use crate::fsguard::FsGuard;
 use hearth_protocol::ThreadId;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -83,6 +84,48 @@ fn local_command(cwd: &Path, home: &Path) -> Command {
     command
 }
 
+/// Parses `diff --raw -z --no-renames` output into files.
+fn parse_raw_files(identity: &[u8]) -> Result<Vec<StagedFile>, String> {
+    let mut parts = identity.split(|b| *b == 0);
+    let mut files = Vec::new();
+    while let Some(record) = parts.next() {
+        if record.is_empty() {
+            break;
+        }
+        let path = parts
+            .next()
+            .ok_or("Unsupported staged Git metadata; resolve the index and retry.")?;
+        let status = record
+            .rsplit(|b| *b == b' ')
+            .next()
+            .ok_or("Unsupported staged Git metadata")?;
+        let status = std::str::from_utf8(status).map_err(|_| "Unsupported staged Git metadata")?;
+        if status.len() != 1 || !matches!(status, "A" | "M" | "D" | "T") {
+            return Err("Unsupported staged Git metadata; resolve the index and retry.".into());
+        }
+        files.push(StagedFile {
+            status: status.into(),
+            path: path.to_vec(),
+        });
+    }
+    Ok(files)
+}
+
+fn refuse_operation_in_progress(cwd: &Path, home: &Path) -> Result<(), String> {
+    for (name, label) in [
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ] {
+        if git(cwd, home, &["rev-parse", "-q", "--verify", name]).is_ok() {
+            return Err(format!(
+                "A {label} is in progress in this checkout; finish or abort it in a terminal, then review again."
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
     let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| {
         "Checkout is detached or Git is unavailable; select a branch and try again.".to_owned()
@@ -125,28 +168,7 @@ pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
         ));
     }
     let identity = output.stdout;
-    let mut parts = identity.split(|b| *b == 0);
-    let mut files = Vec::new();
-    while let Some(record) = parts.next() {
-        if record.is_empty() {
-            break;
-        }
-        let path = parts
-            .next()
-            .ok_or("Unsupported staged Git metadata; resolve the index and retry.")?;
-        let status = record
-            .rsplit(|b| *b == b' ')
-            .next()
-            .ok_or("Unsupported staged Git metadata")?;
-        let status = std::str::from_utf8(status).map_err(|_| "Unsupported staged Git metadata")?;
-        if status.len() != 1 || !matches!(status, "A" | "M" | "D" | "T") {
-            return Err("Unsupported staged Git metadata; resolve the index and retry.".into());
-        }
-        files.push(StagedFile {
-            status: status.into(),
-            path: path.to_vec(),
-        });
-    }
+    let files = parse_raw_files(&identity)?;
     Ok(StagedReview {
         branch,
         head,
@@ -164,18 +186,7 @@ pub fn commit_staged(
     if message.trim().is_empty() {
         return Err("Enter a commit message.".into());
     }
-    for (name, label) in [
-        ("MERGE_HEAD", "merge"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-    ] {
-        if git(cwd, home, &["rev-parse", "-q", "--verify", name]).is_ok() {
-            return Err(format!(
-                "A {label} is in progress in this checkout; finish or abort it in a terminal, then review again."
-            )
-            .into());
-        }
-    }
+    refuse_operation_in_progress(cwd, home)?;
     let current = staged_review(cwd, home)?;
     if current.files.is_empty() {
         return Err("There are no staged changes to commit.".into());
@@ -254,6 +265,197 @@ pub fn commit_staged(
         id,
         hooks_changed,
     })
+}
+
+/// A hook-changed commit that must be looked at before it is pushed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushReview {
+    pub commit: String,
+    pub files: Vec<StagedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushResult {
+    pub remote: String,
+    pub branch: String,
+    pub head: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrDraft {
+    pub title: String,
+    pub body: String,
+}
+
+/// A command for a step that may touch the network (git push, gh). It gets a
+/// cleared environment plus only what an already signed-in tool needs; Hearth
+/// never reads those values itself.
+pub fn network_command(program: impl AsRef<OsStr>, cwd: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(cwd);
+    for name in ["USER", "SSH_AUTH_SOCK"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+/// Replaces `scheme://userinfo@` with `scheme://***@` so a remote URL that
+/// embeds credentials never reaches an error message.
+pub fn redact_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| c == '/' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        match tail[..end].rfind('@') {
+            Some(i) => {
+                out.push_str("***");
+                rest = &tail[i..];
+            }
+            None => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn current_branch(cwd: &Path, home: &Path) -> Result<String, String> {
+    let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| "Checkout is detached; select a branch and try again.".to_owned())?;
+    if branch.starts_with('-') {
+        return Err(format!(
+            "Branch `{branch}` starts with `-` and cannot be pushed; rename it in a terminal first."
+        ));
+    }
+    Ok(branch)
+}
+
+fn head_commit(cwd: &Path, home: &Path) -> Result<String, String> {
+    git(cwd, home, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|_| "This branch has no commits yet.".to_owned())
+}
+
+/// The branch's configured remote, else `origin`; it must exist.
+fn remote_for(cwd: &Path, home: &Path, branch: &str) -> Result<String, String> {
+    let key = format!("branch.{branch}.remote");
+    let remote = git(cwd, home, &["config", "--get", &key])
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "origin".to_owned());
+    if remote.starts_with('-') || remote == "." {
+        return Err(format!("Remote `{remote}` cannot be used to push."));
+    }
+    git(cwd, home, &["remote", "get-url", &remote])
+        .map_err(|_| format!("No remote named `{remote}`; add one in a terminal first."))?;
+    Ok(remote)
+}
+
+pub fn commit_files(cwd: &Path, home: &Path, commit: &str) -> Result<Vec<StagedFile>, String> {
+    if commit.len() < 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Not a commit id.".into());
+    }
+    let output = local_command(cwd, home)
+        .args([
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-commit-id",
+            "--root",
+            commit,
+        ])
+        .output()
+        .map_err(|e| format!("Cannot run Git: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Cannot read commit {commit}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    parse_raw_files(&output.stdout)
+}
+
+pub fn push_branch(cwd: &Path, home: &Path) -> Result<PushResult, String> {
+    refuse_operation_in_progress(cwd, home)?;
+    let branch = current_branch(cwd, home)?;
+    let head = head_commit(cwd, home)?;
+    let remote = remote_for(cwd, home, &branch)?;
+    // Push exactly the commit that was resolved (and reviewed), not whatever HEAD is later.
+    let refspec = format!("{head}:refs/heads/{branch}");
+    let output = network_command("git", cwd, home)
+        .args(["push", &remote, &refspec])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Cannot run Git: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let details = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        return Err(format!(
+            "Git could not push: {}",
+            redact_credentials(details)
+        ));
+    }
+    git(
+        cwd,
+        home,
+        &[
+            "branch",
+            &format!("--set-upstream-to={remote}/{branch}"),
+            &branch,
+        ],
+    )
+    .map_err(|e| {
+        format!(
+            "Pushed, but Git could not set the upstream: {}",
+            redact_credentials(&e)
+        )
+    })?;
+    Ok(PushResult {
+        remote,
+        branch,
+        head,
+    })
+}
+
+pub fn pr_draft(cwd: &Path, home: &Path) -> Result<PrDraft, String> {
+    head_commit(cwd, home)?;
+    let title = git(cwd, home, &["log", "-1", "--format=%s", "HEAD"])?;
+    let body = git(cwd, home, &["log", "-1", "--format=%b", "HEAD"])?;
+    Ok(PrDraft { title, body })
+}
+
+/// The branch to open a PR for, once the remote branch holds exactly HEAD.
+pub fn pr_branch(cwd: &Path, home: &Path) -> Result<String, String> {
+    let branch = current_branch(cwd, home)?;
+    let head = head_commit(cwd, home)?;
+    let remote = remote_for(cwd, home, &branch)?;
+    let tracking = format!("refs/remotes/{remote}/{branch}^{{commit}}");
+    let pushed = git(cwd, home, &["rev-parse", "--verify", "--quiet", &tracking]).ok();
+    if pushed.as_deref() != Some(head.as_str()) {
+        return Err("Push this branch first; the remote does not have your latest commit.".into());
+    }
+    Ok(branch)
 }
 
 fn check_root(path: &Path, home: &Path) -> Result<PathBuf, String> {

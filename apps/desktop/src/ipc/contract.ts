@@ -92,6 +92,10 @@ export type FileDiff = { binary: boolean; hunks: { header: string; rows: DiffRow
  */
 export interface StagedReview { branch: string; head: string | null; files: { status: string; path: number[] }[]; stagedIdentity: number[] }
 export interface CommitResult { branch: string; id: string; hooksChanged: boolean }
+export interface PushReview { commit: string; files: StagedReview["files"] }
+export interface PushResult { remote: string; branch: string; head: string }
+export interface PrDraft { title: string; body: string }
+export interface PullRequest { url: string; created: boolean }
 
 export interface Ipc {
   listAgents(): Promise<InstalledAgent[]>;
@@ -117,6 +121,13 @@ export interface Ipc {
   deleteThreadBranch(threadId: ThreadId): Promise<void>;
   stagedReview(threadId: ThreadId): Promise<StagedReview>;
   commitStaged(threadId: ThreadId, review: StagedReview, message: string): Promise<CommitResult>;
+  /** The hook-changed commit that must be looked at before pushing, if any. */
+  pendingPushReview(threadId: ThreadId): Promise<PushReview | null>;
+  confirmPushReview(threadId: ThreadId, commit: string): Promise<void>;
+  pushBranch(threadId: ThreadId): Promise<PushResult>;
+  prDraft(threadId: ThreadId): Promise<PrDraft>;
+  /** Reuses the branch's pull request or creates one, then shows it in the browser. */
+  openPr(threadId: ThreadId, title: string, body: string): Promise<PullRequest>;
   listThreadModels(threadId: ThreadId): Promise<ThreadModels>;
   setThreadModel(threadId: ThreadId, modelId: string): Promise<ThreadSummary>;
   /** Builds an editable preamble locally; starts nothing. */

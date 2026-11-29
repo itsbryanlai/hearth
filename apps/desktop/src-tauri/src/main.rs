@@ -1,11 +1,11 @@
-use hearth_core::git::{CommitResult, StagedReview};
+use hearth_core::git::{CommitResult, PrDraft, PushResult, PushReview, StagedReview};
 use hearth_engine::agents::Registration;
 use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{QwenAdapter, QwenLauncher};
 use hearth_engine::{
     DiffFile, Engine, EngineConfig, EventSink, FileDiff, HandoffDraft, InstalledAgent, Project,
-    ReviewTurn, ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, UsageRow,
-    WorktreeReview,
+    PullRequest, ReviewTurn, ShipConfig, ThreadEventPayload, ThreadModels, ThreadSnapshot,
+    ThreadSummary, UsageRow, WorktreeReview,
 };
 use hearth_protocol::{
     AgentId, ApprovalDecision, ApprovalId, ProjectId, ThreadId, TurnId, UserInput,
@@ -240,6 +240,63 @@ async fn commit_staged(
 }
 
 #[tauri::command]
+async fn pending_push_review(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<Option<PushReview>, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.pending_push_review(&thread_id))
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+#[tauri::command]
+async fn confirm_push_review(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+    commit: String,
+) -> Result<(), String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.confirm_push_review(&thread_id, &commit))
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+#[tauri::command]
+async fn push_branch(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<PushResult, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.push_branch(&thread_id))
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+#[tauri::command]
+async fn pr_draft(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<PrDraft, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.pr_draft(&thread_id))
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+#[tauri::command]
+async fn open_pr(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+    title: String,
+    body: String,
+) -> Result<PullRequest, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.open_pr(&thread_id, &title, &body))
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+#[tauri::command]
 async fn list_thread_models(
     engine: State<'_, Engine>,
     thread_id: ThreadId,
@@ -335,7 +392,7 @@ fn start_engine(app: &tauri::App) -> Result<Engine, Box<dyn std::error::Error>> 
             adapter: Arc::new(ClaudeAdapter::new(home.clone(), shell, claude_override)),
         },
     ];
-    Ok(Engine::new(
+    let engine = Engine::new(
         EngineConfig {
             db_path: Some(data_dir.join("hearth.db")),
             home,
@@ -343,7 +400,13 @@ fn start_engine(app: &tauri::App) -> Result<Engine, Box<dyn std::error::Error>> 
             agents,
         },
         Arc::new(TauriSink(app.handle().clone())),
-    )?)
+    )?;
+    // Dev hook, like the agent programs above: a stub `gh` for replay runs.
+    engine.set_ship_config(ShipConfig {
+        gh_program: std::env::var_os("HEARTH_GH_PROGRAM").map(PathBuf::from),
+        ..ShipConfig::default()
+    });
+    Ok(engine)
 }
 
 #[tauri::command]
@@ -410,6 +473,11 @@ fn main() {
             delete_thread_branch,
             staged_review,
             commit_staged,
+            pending_push_review,
+            confirm_push_review,
+            push_branch,
+            pr_draft,
+            open_pr,
             list_thread_models,
             set_thread_model,
             draft_handoff,
