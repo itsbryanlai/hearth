@@ -1,6 +1,7 @@
 # One extended regex per line, matched against each hard-coded URL found in
 # apps/ crates/ sidecars/ packages/. Lines starting with # are comments.
-# Add an entry only for docs links or local-only addresses, never for a remote service.
+# Add an entry only for docs links, local-only addresses, GitHub pull-request links Hearth
+# hands to the user's browser (never requests), or reserved unresolvable test hosts; never for a remote service.
 
 # Tauri IPC origin on non-macOS webviews; local only, named in the CSP.
 ^http://ipc\.localhost($|[/:])
@@ -10,3 +11,9 @@
 ^http://localhost:1420($|/)
 # Header comment ts-rs writes into every generated file in packages/protocol (a docs link in a comment, never fetched).
 ^https://github\.com/Aleph-Alpha/ts-rs$
+# GitHub pull-request links: Hearth only hands them to the user's browser on a click and never requests them.
+^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$
+# reserved TLD (RFC 6761), never resolvable; test fixtures only
+^https?://[A-Za-z0-9.-]+\.invalid($|[/:])
+# Production prefix literal for building the pull-request link handed to the browser.
+^https://github\.com/$
