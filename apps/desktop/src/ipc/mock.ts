@@ -195,6 +195,12 @@ export function createMockIpc(options: Options = {}): Ipc {
       if (!thread) throw new Error(`unknown thread ${threadId}`);
       return { choices: choicesFor(thread), selected: selections.get(threadId) ?? null, current: thread.model };
     },
+    async stagedReview() {
+      return { branch: "demo", head: null, files: [], stagedIdentity: [] };
+    },
+    async commitStaged() {
+      throw new Error("No staged files to commit.");
+    },
     async setThreadModel(threadId, modelId) {
       const index = threads.findIndex((t) => t.id === threadId);
       const thread = threads[index];

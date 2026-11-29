@@ -1,6 +1,8 @@
 import type { AgentId, ApprovalDecision } from "@hearth/protocol";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
+  CommitResult,
+  StagedReview,
   InstalledAgent,
   Ipc,
   Project,
@@ -54,6 +56,8 @@ export type AppState = {
   cleanupPath(threadId: string): Promise<string | null>;
   removeThreadWorktree(threadId: string): Promise<void>;
   deleteThreadBranch(threadId: string): Promise<void>;
+  stagedReview(threadId: string): Promise<StagedReview>;
+  commitStaged(threadId: string, review: StagedReview, message: string): Promise<CommitResult>;
   loadModels(threadId: string): Promise<void>;
   setModel(threadId: string, modelId: string): Promise<void>;
   send(text: string): Promise<void>;
@@ -99,6 +103,7 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
   const reviewStarts = new Map<string, Promise<void>>();
   const pendingAnswers = new Set<string>();
   const archiveVersions = new Map<string, number>();
+  const pendingCommits = new Set<string>();
   const pendingSends = new Map<string, { modelUpdated: boolean }>();
   let unsubscribe: (() => void) | undefined;
 
@@ -226,6 +231,13 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       cleanupPath: (threadId) => ipc.cleanupPath(threadId),
       removeThreadWorktree: (threadId) => ipc.removeThreadWorktree(threadId),
       deleteThreadBranch: (threadId) => ipc.deleteThreadBranch(threadId),
+      stagedReview: (threadId) => ipc.stagedReview(threadId),
+      async commitStaged(threadId, review, message) {
+        if (pendingCommits.has(threadId)) throw new Error("A commit is already in progress for this thread.");
+        pendingCommits.add(threadId);
+        try { return await ipc.commitStaged(threadId, review, message); }
+        finally { pendingCommits.delete(threadId); }
+      },
       async createThread(projectId, agent, base, parent) {
         try {
           const thread = await ipc.createThread(projectId, agent, base, parent);

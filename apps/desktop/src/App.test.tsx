@@ -59,7 +59,7 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     listThreads: vi.fn<Ipc["listThreads"]>(async () => [THREAD]),
     worktreeInfo: vi.fn<Ipc["worktreeInfo"]>(async () => ({ isGit: false, base: null, reason: null })),
     createThread: vi.fn(),
-    loadThread: vi.fn(async () => snapshot),
+    loadThread: vi.fn<Ipc["loadThread"]>(async () => snapshot),
     reviewTurns: vi.fn<Ipc["reviewTurns"]>(async () => []),
     startWorktreeReview: vi.fn<Ipc["startWorktreeReview"]>(async () => "review"),
     worktreeDiffFiles: vi.fn<Ipc["worktreeDiffFiles"]>(async () => null),
@@ -76,6 +76,8 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     setThreadModel: vi.fn<Ipc["setThreadModel"]>(async () => THREAD),
     draftHandoff: vi.fn<Ipc["draftHandoff"]>(async (threadId, target) => ({ threadId, sourceAgent: "claude-code", targetAgent: target, text: `Draft for ${target}` })),
     startHandoff: vi.fn<Ipc["startHandoff"]>(async () => ({ ...THREAD, agent: "qwen-code" })),
+    stagedReview: vi.fn<Ipc["stagedReview"]>(async () => ({ branch: "main", head: null, files: [], stagedIdentity: [] })),
+    commitStaged: vi.fn<Ipc["commitStaged"]>(async () => ({ branch: "main", id: "abc", hooksChanged: false })),
     sendMessage: vi.fn(async () => THREAD),
     answerApproval: vi.fn(async () => {}),
     cancelTurn: vi.fn(async () => {}),
@@ -604,4 +606,66 @@ test("usage panel lists the backend rows and refreshes on every open", async () 
   fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
   fireEvent.click(screen.getByRole("button", { name: "Usage" }));
   await vi.waitFor(() => expect(ipc.usageSummary).toHaveBeenCalledTimes(2));
+});
+
+// Fails if opening commits or submission loses the reviewed bytes.
+test("commit review submits only on explicit action with the exact review", async () => {
+  const { ipc } = fakeIpc();
+  const review = { branch: "feature", head: "123", files: [{ status: "M", path: [97, 46, 116, 115] }], stagedIdentity: [0, 255] };
+  ipc.stagedReview.mockResolvedValue(review);
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await screen.findByText("Branch: feature");
+  expect(ipc.commitStaged).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "my change" } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  await screen.findByText("Committed abc on main.");
+  expect(ipc.commitStaged).toHaveBeenCalledExactlyOnceWith("th", review, "my change");
+});
+
+// Fails if a hook-modified commit is reported as an ordinary one.
+test("commit shows the hook warning when a Git hook changed the commit", async () => {
+  const { ipc } = fakeIpc();
+  ipc.stagedReview.mockResolvedValue({ branch: "feature", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] });
+  ipc.commitStaged.mockResolvedValue({ branch: "feature", id: "def", hooksChanged: true });
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await screen.findByText("Branch: feature");
+  fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "msg" } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  expect(await screen.findByText("A Git hook changed this commit. Review it before pushing.")).toBeTruthy();
+});
+
+// Fails if a stale failure discards the message or prevents refreshing the review.
+test("failed commit preserves message and permits refresh", async () => {
+  const { ipc } = fakeIpc();
+  ipc.stagedReview.mockResolvedValue({ branch: "feature", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] });
+  ipc.commitStaged.mockRejectedValueOnce(new Error("Stale review"));
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await screen.findByText("Branch: feature");
+  fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "keep me" } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  await screen.findByRole("alert");
+  expect((screen.getByLabelText("Commit message") as HTMLTextAreaElement).value).toBe("keep me");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await vi.waitFor(() => expect(ipc.stagedReview).toHaveBeenCalledTimes(2));
+});
+
+// Fails if a prior thread's review enables committing an empty stage on another thread.
+test("switching threads clears the review and empty stage cannot be committed", async () => {
+  const { ipc } = fakeIpc();
+  const second = { ...THREAD, id: "th2", title: "Thread two" };
+  ipc.listThreads.mockResolvedValue([THREAD, second]);
+  ipc.loadThread.mockImplementation(async (id) => ({ thread: id === "th2" ? second : THREAD, turns: [], lastSeq: 0 }));
+  ipc.stagedReview.mockResolvedValueOnce({ branch: "first", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] })
+    .mockResolvedValueOnce({ branch: "second", head: null, files: [], stagedIdentity: [] });
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await screen.findByText("Branch: first");
+  fireEvent.click(screen.getByRole("button", { name: "Thread two" }));
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await screen.findByText("No staged files.");
+  expect((screen.getByRole("button", { name: "Commit staged files" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(ipc.commitStaged).not.toHaveBeenCalled();
 });

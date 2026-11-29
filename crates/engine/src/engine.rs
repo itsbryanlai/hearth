@@ -129,9 +129,15 @@ struct LiveModel {
     applied_choice: Option<String>,
 }
 
+/// Keyed by checkout: every thread sharing it must see the marker.
+fn push_review_key(checkout: &Path) -> String {
+    format!("push-review:{}", checkout.display())
+}
+
 enum ThreadWork {
     Turn(Arc<RunningTurn>),
     Models,
+    Commit,
 }
 
 struct ModelWork<'a>(&'a Inner, &'a ThreadId);
@@ -351,6 +357,89 @@ impl Engine {
                 reason: (reason != "This project has no Git metadata.").then_some(reason),
             }),
         }
+    }
+
+    fn git_checkout(&self, id: &ThreadId) -> Result<PathBuf, EngineError> {
+        let (thread, project) = {
+            let store = lock(&self.inner.store);
+            let thread = store.get_thread(id)?;
+            let project = store
+                .list_projects()?
+                .into_iter()
+                .find(|p| p.id == thread.project_id)
+                .ok_or("Unknown project.")?;
+            (thread, project)
+        };
+        let project = PathBuf::from(project.path);
+        let cwd = PathBuf::from(&thread.cwd);
+        let checked = lock(&self.inner.guard)
+            .try_check(&cwd)
+            .map_err(|e| EngineError(e.to_string()))?
+            .as_path()
+            .to_path_buf();
+        if checked != cwd {
+            return Err("Thread checkout has changed; reopen the project.".into());
+        }
+        if cwd == project && thread.worktree_path.is_none() {
+            hearth_core::git::project_root(&project, &self.inner.home).map_err(EngineError)
+        } else if thread.worktree_path.as_deref() == Some(thread.cwd.as_str()) {
+            hearth_core::git::validate_in(
+                &project,
+                &self.inner.home,
+                &cwd,
+                thread.worktree_parent.as_deref().map(Path::new),
+            )
+            .map_err(EngineError)
+        } else {
+            Err("Thread checkout ownership is invalid; reopen the project.".into())
+        }
+    }
+
+    pub fn staged_review(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<hearth_core::git::StagedReview, EngineError> {
+        let cwd = self.git_checkout(thread)?;
+        hearth_core::git::staged_review(&cwd, &self.inner.home).map_err(EngineError)
+    }
+
+    pub fn commit_staged(
+        &self,
+        thread: &ThreadId,
+        review: &hearth_core::git::StagedReview,
+        message: &str,
+    ) -> Result<hearth_core::git::CommitResult, EngineError> {
+        let _reservation = self.reserve_commit(thread)?;
+        let cwd = self.git_checkout(thread)?;
+        let result = match hearth_core::git::commit_staged(&cwd, &self.inner.home, review, message)
+        {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(id) = &error.committed {
+                    lock(&self.inner.store).set_setting(
+                        &push_review_key(&cwd),
+                        &serde_json::Value::String(id.clone()),
+                    )?;
+                }
+                return Err(EngineError(error.message));
+            }
+        };
+        if result.hooks_changed {
+            // Marker for a future Push step: this commit needs a fresh review first.
+            // Only a later hook-changed commit replaces it; a plain commit leaves it.
+            lock(&self.inner.store).set_setting(
+                &push_review_key(&cwd),
+                &serde_json::Value::String(result.id.clone()),
+            )?;
+        }
+        Ok(result)
+    }
+
+    /// The commit a Git hook changed that the user has not reviewed yet, if any.
+    pub fn push_review_required(&self, thread: &ThreadId) -> Result<Option<String>, EngineError> {
+        let cwd = self.git_checkout(thread)?;
+        let value = lock(&self.inner.store).get_setting(&push_review_key(&cwd))?;
+        Ok(value.and_then(|v| v.as_str().map(str::to_owned)))
     }
 
     pub async fn create_thread(
@@ -1232,6 +1321,25 @@ impl Engine {
         thread_summary(&lock(&self.inner.store), &thread)
     }
 
+    fn threads_in_checkout(store: &Store, id: &ThreadId) -> Result<Vec<ThreadId>, EngineError> {
+        let thread = store.get_thread(id)?;
+        Ok(store.thread_ids_in_checkout(&thread.cwd)?)
+    }
+
+    fn reserve_commit<'a>(&'a self, thread: &'a ThreadId) -> Result<ModelWork<'a>, EngineError> {
+        let store = lock(&self.inner.store);
+        if store.get_thread(thread)?.status == ThreadStatus::Archived {
+            return Err("Restore this thread before committing.".into());
+        }
+        let peers = Self::threads_in_checkout(&store, thread)?;
+        let mut work = lock(&self.inner.work);
+        if peers.iter().any(|id| work.contains_key(id)) {
+            return Err("Wait for work in this checkout to finish before committing.".into());
+        }
+        work.insert(thread.clone(), ThreadWork::Commit);
+        Ok(ModelWork(&self.inner, thread))
+    }
+
     fn reserve_models<'a>(&'a self, thread: &'a ThreadId) -> Result<ModelWork<'a>, EngineError> {
         match lock(&self.inner.work).entry(thread.clone()) {
             Entry::Occupied(_) => {
@@ -1307,12 +1415,23 @@ impl Engine {
         input: UserInput,
     ) -> Result<ThreadSummary, EngineError> {
         let running = Arc::new(RunningTurn::default());
-        match lock(&self.inner.work).entry(thread.clone()) {
-            Entry::Occupied(_) => {
-                return Err("Wait for the current turn or model operation to finish.".into());
+        {
+            let store = lock(&self.inner.store);
+            let peers = Self::threads_in_checkout(&store, thread)?;
+            let mut work = lock(&self.inner.work);
+            if peers
+                .iter()
+                .any(|id| matches!(work.get(id), Some(ThreadWork::Commit)))
+            {
+                return Err("Wait for the commit in this checkout to finish.".into());
             }
-            Entry::Vacant(entry) => entry.insert(ThreadWork::Turn(running.clone())),
-        };
+            match work.entry(thread.clone()) {
+                Entry::Occupied(_) => {
+                    return Err("Wait for the current turn or model operation to finish.".into());
+                }
+                Entry::Vacant(entry) => entry.insert(ThreadWork::Turn(running.clone())),
+            };
+        }
         let started = self.start_turn(thread, input, running).await;
         if started.is_err() {
             lock(&self.inner.work).remove(thread);

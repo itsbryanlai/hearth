@@ -29,6 +29,8 @@ export function createTauriIpc(): Ipc {
     cleanupPath: (threadId) => invoke("cleanup_path", { threadId }),
     removeThreadWorktree: (threadId) => invoke("remove_thread_worktree", { threadId }),
     deleteThreadBranch: (threadId) => invoke("delete_thread_branch", { threadId }),
+    stagedReview: (threadId) => invoke("staged_review", { threadId }),
+    commitStaged: (threadId, review, message) => invoke("commit_staged", { threadId, review, message }),
     listThreadModels: (threadId) => invoke("list_thread_models", { threadId }),
     setThreadModel: (threadId, modelId) => invoke("set_thread_model", { threadId, modelId }),
     draftHandoff: (threadId, target) => invoke("draft_handoff", { threadId, target }),

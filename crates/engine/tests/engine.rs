@@ -1205,12 +1205,14 @@ async fn custom_worktree_parent_survives_reopen() {
     );
     assert_eq!(
         git_in(Path::new(&saved.cwd), &["branch", "--show-current"]),
-        thread.branch.unwrap()
+        thread.branch.as_deref().unwrap()
     );
     drop(store);
     drop(engine);
     let (reopened, _) = self::engine(&w, fixture("acp-cancel.jsonl"));
     reopened.list_thread_models(&thread.id).await.unwrap();
+    let review = reopened.staged_review(&thread.id).unwrap();
+    assert_eq!(review.branch, thread.branch.unwrap());
 }
 
 // Fails if protected, redirected, or in-project parents create a thread.
@@ -2329,4 +2331,271 @@ async fn usage_is_attributed_per_agent_and_model_and_latest_event_wins() {
         ("claude-haiku-5-5", 1)
     );
     assert!(claude.input_tokens > 0 && claude.output_tokens > 0);
+}
+
+// Fails if committing includes unstaged edits, accepts a stale preview, or loses staged edits after a hook rejects it.
+#[tokio::test]
+async fn staged_commit_preserves_reviewed_contents_and_refusals() {
+    for scenario in ["commit", "stale", "hook"] {
+        let w = world();
+        init_git(&w);
+        git_in(&w.project, &["config", "user.name", "Test"]);
+        git_in(
+            &w.project,
+            &["config", "user.email", "test@example.invalid"],
+        );
+        let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+        let thread = thread_of(&engine, &w).await;
+        std::fs::write(w.project.join("tracked"), "staged").unwrap();
+        git_in(&w.project, &["add", "tracked"]);
+        let review = engine.staged_review(&thread).unwrap();
+        assert_eq!(review.files.len(), 1);
+        assert_eq!(review.files[0].path, b"tracked");
+        match scenario {
+            "commit" => std::fs::write(w.project.join("tracked"), "unstaged").unwrap(),
+            "stale" => {
+                std::fs::write(w.project.join("tracked"), "changed").unwrap();
+                git_in(&w.project, &["add", "tracked"]);
+            }
+            _ => {
+                let hook = w.project.join(".git/hooks/pre-commit");
+                std::fs::write(&hook, "#!/bin/sh\necho hook-refusal-reason\nexit 1\n").unwrap();
+                std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let result = engine.commit_staged(&thread, &review, "test commit");
+        if scenario == "commit" {
+            let result = result.unwrap();
+            assert_eq!(result.id, git_in(&w.project, &["rev-parse", "HEAD"]));
+            assert_eq!(result.branch, review.branch);
+            // Fails if an unchanged commit is flagged as hook-modified.
+            assert!(!result.hooks_changed);
+            assert_eq!(engine.push_review_required(&thread).unwrap(), None);
+            assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "staged");
+            assert_eq!(
+                std::fs::read_to_string(w.project.join("tracked")).unwrap(),
+                "unstaged"
+            );
+        } else {
+            let error = result.unwrap_err();
+            if scenario == "hook" {
+                assert!(error.to_string().contains("hook-refusal-reason"));
+            }
+            let expected = if scenario == "stale" {
+                "changed"
+            } else {
+                "staged"
+            };
+            assert_eq!(git_in(&w.project, &["show", ":tracked"]), expected);
+            assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "base");
+        }
+    }
+}
+
+// Fails if a hook that re-stages a formatted file is not reported and marked for review.
+#[tokio::test]
+async fn commit_reports_hook_changes_and_requires_review() {
+    let w = world();
+    init_git(&w);
+    git_in(&w.project, &["config", "user.name", "Test"]);
+    git_in(
+        &w.project,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    let hooks = w.home.join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nprintf formatted > tracked\ngit add tracked\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        w.home.join(".gitconfig"),
+        format!("[core]\n hooksPath = {}\n", hooks.display()),
+    )
+    .unwrap();
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    std::fs::write(w.project.join("tracked"), "staged").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    let review = engine.staged_review(&thread).unwrap();
+    let result = engine
+        .commit_staged(&thread, &review, "test commit")
+        .unwrap();
+    assert!(result.hooks_changed);
+    assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "formatted");
+    assert_eq!(
+        engine.push_review_required(&thread).unwrap(),
+        Some(result.id)
+    );
+}
+
+fn configure_git_user(w: &World) {
+    git_in(&w.project, &["config", "user.name", "Test"]);
+    git_in(
+        &w.project,
+        &["config", "user.email", "test@example.invalid"],
+    );
+}
+
+fn global_hook(w: &World, name: &str, body: &str) {
+    let hooks = w.home.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join(name);
+    std::fs::write(&hook, body).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        w.home.join(".gitconfig"),
+        format!("[core]\n hooksPath = {}\n", hooks.display()),
+    )
+    .unwrap();
+}
+
+// Fails if a commit made during an in-progress merge is accepted.
+#[tokio::test]
+async fn commit_refused_while_merge_in_progress() {
+    let w = world();
+    init_git(&w);
+    configure_git_user(&w);
+    git_in(&w.project, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(w.project.join("other"), "side").unwrap();
+    git_in(&w.project, &["add", "other"]);
+    git_in(&w.project, &["commit", "-qm", "side"]);
+    git_in(&w.project, &["checkout", "-q", "-"]);
+    std::fs::write(w.project.join("tracked"), "main").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    git_in(&w.project, &["commit", "-qm", "main"]);
+    git_in(&w.project, &["merge", "--no-commit", "--no-ff", "side"]);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    let review = engine.staged_review(&thread).unwrap();
+    let before = git_in(&w.project, &["rev-parse", "HEAD"]);
+    let error = engine
+        .commit_staged(&thread, &review, "test commit")
+        .unwrap_err();
+    assert!(error.to_string().contains("merge is in progress"));
+    assert_eq!(git_in(&w.project, &["rev-parse", "HEAD"]), before);
+}
+
+// Fails if a post-commit hook that moves HEAD leaves no review marker.
+#[tokio::test]
+async fn commit_with_moved_head_requires_review() {
+    let w = world();
+    init_git(&w);
+    configure_git_user(&w);
+    global_hook(&w, "post-commit", "#!/bin/sh\ngit reset --soft HEAD~1\n");
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    std::fs::write(w.project.join("tracked"), "staged").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    let review = engine.staged_review(&thread).unwrap();
+    engine
+        .commit_staged(&thread, &review, "test commit")
+        .unwrap_err();
+    assert_eq!(
+        engine.push_review_required(&thread).unwrap(),
+        Some(git_in(&w.project, &["rev-parse", "HEAD"]))
+    );
+}
+
+// Fails if another thread in the same checkout does not see the review marker.
+#[tokio::test]
+async fn review_marker_is_shared_by_threads_in_one_checkout() {
+    let w = world();
+    init_git(&w);
+    configure_git_user(&w);
+    global_hook(
+        &w,
+        "pre-commit",
+        "#!/bin/sh\nprintf formatted > tracked\ngit add tracked\n",
+    );
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let first = thread_of(&engine, &w).await;
+    let second = thread_of(&engine, &w).await;
+    std::fs::write(w.project.join("tracked"), "staged").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    let review = engine.staged_review(&first).unwrap();
+    let result = engine
+        .commit_staged(&first, &review, "test commit")
+        .unwrap();
+    assert!(result.hooks_changed);
+    assert_eq!(
+        engine.push_review_required(&second).unwrap(),
+        Some(result.id)
+    );
+}
+
+// Fails if an archived thread can still commit.
+#[tokio::test]
+async fn archived_thread_cannot_commit() {
+    let w = world();
+    init_git(&w);
+    git_in(&w.project, &["config", "user.name", "Test"]);
+    git_in(
+        &w.project,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    std::fs::write(w.project.join("tracked"), "staged").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    let review = engine.staged_review(&thread).unwrap();
+    engine.archive_thread(&thread).await.unwrap();
+    assert!(
+        engine
+            .commit_staged(&thread, &review, "test commit")
+            .is_err()
+    );
+    assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "base");
+}
+
+// Fails if a commit overlaps another thread's active turn in the same checkout.
+#[tokio::test]
+async fn commit_waits_for_another_thread_in_the_same_checkout() {
+    let w = world();
+    init_git(&w);
+    git_in(&w.project, &["config", "user.name", "Test"]);
+    git_in(
+        &w.project,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude/simple.jsonl");
+    let gated = Arc::new(GatedClaude {
+        adapter: claude_adapter(&w, "simple", &fixture, None),
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let (engine, mut events) = engine_with_claude(&w, gated.clone());
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let first = engine
+        .create_thread(&project.id, AgentId::ClaudeCode)
+        .await
+        .unwrap()
+        .id;
+    let second = engine
+        .create_thread(&project.id, AgentId::ClaudeCode)
+        .await
+        .unwrap()
+        .id;
+    std::fs::write(w.project.join("tracked"), "staged").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    let review = engine.staged_review(&second).unwrap();
+    let turn = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.send_message(&first, say("Replay")).await }
+    });
+    gated.entered.notified().await;
+    assert!(
+        engine
+            .commit_staged(&second, &review, "test commit")
+            .is_err()
+    );
+    gated.release.notify_one();
+    turn.await.unwrap().unwrap();
+    until(&mut events, is_end).await;
+    engine
+        .commit_staged(&second, &review, "test commit")
+        .unwrap();
 }
