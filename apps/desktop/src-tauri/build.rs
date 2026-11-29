@@ -22,6 +22,8 @@ fn main() {
             "cleanup_path",
             "remove_thread_worktree",
             "delete_thread_branch",
+            "staged_review",
+            "commit_staged",
             "list_thread_models",
             "set_thread_model",
             "draft_handoff",

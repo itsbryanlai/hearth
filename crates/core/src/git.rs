@@ -1,8 +1,10 @@
 //! Local Git worktree operations. Commands never use a shell or a remote.
 use crate::fsguard::FsGuard;
 use hearth_protocol::ThreadId;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub struct Worktree {
     pub path: PathBuf,
@@ -11,15 +13,7 @@ pub struct Worktree {
 }
 
 fn git(cwd: &Path, home: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("git");
-    command
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    let output = command
-        .arg("-C")
-        .arg(cwd)
+    let output = local_command(cwd, home)
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
@@ -27,6 +21,198 @@ fn git(cwd: &Path, home: &Path, args: &[&str]) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedFile {
+    pub status: String,
+    pub path: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedReview {
+    pub branch: String,
+    pub head: Option<String>,
+    pub files: Vec<StagedFile>,
+    pub staged_identity: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitResult {
+    pub branch: String,
+    pub id: String,
+    /// True when Git hooks made the commit differ from the reviewed staged changes.
+    pub hooks_changed: bool,
+}
+
+fn local_command(cwd: &Path, home: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("-C")
+        .arg(cwd);
+    command
+}
+
+pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
+    let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| {
+        "Checkout is detached or Git is unavailable; select a branch and try again.".to_owned()
+    })?;
+    let output = local_command(cwd, home)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .output()
+        .map_err(|e| format!("Cannot run Git: {e}"))?;
+    let head = if output.status.success() {
+        Some(
+            String::from_utf8(output.stdout)
+                .map_err(|e| e.to_string())?
+                .trim()
+                .to_owned(),
+        )
+    } else if output.status.code() == Some(1) {
+        None
+    } else {
+        return Err(format!(
+            "Cannot read HEAD: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    };
+    let output = local_command(cwd, home)
+        .args([
+            "diff",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-ext-diff",
+        ])
+        .output()
+        .map_err(|e| format!("Cannot run Git: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Cannot review staged changes: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let identity = output.stdout;
+    let mut parts = identity.split(|b| *b == 0);
+    let mut files = Vec::new();
+    while let Some(record) = parts.next() {
+        if record.is_empty() {
+            break;
+        }
+        let path = parts
+            .next()
+            .ok_or("Unsupported staged Git metadata; resolve the index and retry.")?;
+        let status = record
+            .rsplit(|b| *b == b' ')
+            .next()
+            .ok_or("Unsupported staged Git metadata")?;
+        let status = std::str::from_utf8(status).map_err(|_| "Unsupported staged Git metadata")?;
+        if status.len() != 1 || !matches!(status, "A" | "M" | "D" | "T") {
+            return Err("Unsupported staged Git metadata; resolve the index and retry.".into());
+        }
+        files.push(StagedFile {
+            status: status.into(),
+            path: path.to_vec(),
+        });
+    }
+    Ok(StagedReview {
+        branch,
+        head,
+        files,
+        staged_identity: identity,
+    })
+}
+
+pub fn commit_staged(
+    cwd: &Path,
+    home: &Path,
+    review: &StagedReview,
+    message: &str,
+) -> Result<CommitResult, String> {
+    if message.trim().is_empty() {
+        return Err("Enter a commit message.".into());
+    }
+    let current = staged_review(cwd, home)?;
+    if current.files.is_empty() {
+        return Err("There are no staged changes to commit.".into());
+    }
+    if &current != review {
+        return Err("The staged review is stale; review the changes again.".into());
+    }
+    let mut child = local_command(cwd, home)
+        .args(["commit", "-F", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Cannot run Git: {e}"))?;
+    let write_result = child
+        .stdin
+        .take()
+        .ok_or("Cannot send the commit message to Git")?
+        .write_all(message.as_bytes());
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    write_result.map_err(|e| format!("Cannot send the commit message to Git: {e}"))?;
+    if !output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let details = [stdout.trim(), stderr.trim()]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!("Git refused the commit: {details}"));
+    }
+    let id = git(cwd, home, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let parents = git(cwd, home, &["rev-list", "--parents", "-n", "1", &id])?;
+    let mut fields = parents.split_whitespace();
+    let recorded_id = fields.next();
+    let parent = fields.next();
+    if branch != review.branch
+        || recorded_id != Some(id.as_str())
+        || parent != review.head.as_deref()
+    {
+        return Err("Git reported success, but the branch or commit parent changed; inspect the checkout before continuing.".into());
+    }
+    // Same record format as the reviewed `diff --cached --raw -z`; a hook that
+    // re-staged or reformatted files makes the commit's own change set differ.
+    let committed = local_command(cwd, home)
+        .args([
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-commit-id",
+            "--root",
+            &id,
+        ])
+        .output()
+        .map_err(|e| format!("Cannot run Git: {e}"))?;
+    if !committed.status.success() {
+        return Err(format!(
+            "Committed {id}, but could not verify it against the review: {}",
+            String::from_utf8_lossy(&committed.stderr).trim()
+        ));
+    }
+    let hooks_changed = committed.stdout != review.staged_identity;
+    Ok(CommitResult {
+        branch,
+        id,
+        hooks_changed,
+    })
 }
 
 fn check_root(path: &Path, home: &Path) -> Result<PathBuf, String> {

@@ -341,6 +341,12 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    pub fn thread_ids_in_checkout(&self, cwd: &str) -> Result<Vec<ThreadId>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM threads WHERE cwd = ?1")?;
+        let rows = stmt.query_map([cwd], |row| Ok(ThreadId(row.get(0)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     /// Setting `Archived` also stamps `archived_at`; any other status clears it.
     pub fn update_thread_status(&mut self, id: &ThreadId, status: ThreadStatus) -> Result<()> {
         let archived = if status == ThreadStatus::Archived {

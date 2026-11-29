@@ -26,6 +26,8 @@
     "allow-cleanup-path",
     "allow-remove-thread-worktree",
     "allow-delete-thread-branch",
+    "allow-staged-review",
+    "allow-commit-staged",
     "allow-list-thread-models",
     "allow-set-thread-model",
     "allow-draft-handoff",

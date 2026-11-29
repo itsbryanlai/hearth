@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-staged-review"
+description = "Enables the staged_review command without any pre-configured scope."
+commands.allow = ["staged_review"]
+
+[[permission]]
+identifier = "deny-staged-review"
+description = "Denies the staged_review command without any pre-configured scope."
+commands.deny = ["staged_review"]

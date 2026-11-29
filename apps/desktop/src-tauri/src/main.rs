@@ -1,3 +1,4 @@
+use hearth_core::git::{CommitResult, StagedReview};
 use hearth_engine::agents::Registration;
 use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{QwenAdapter, QwenLauncher};
@@ -182,6 +183,18 @@ async fn restore_thread(
 }
 
 #[tauri::command]
+async fn staged_review(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<StagedReview, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.staged_review(&thread_id))
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+#[tauri::command]
 fn cleanup_path(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<Option<String>, String> {
     engine.cleanup_path(&thread_id).map_err(show)
 }
@@ -208,6 +221,22 @@ async fn delete_thread_branch(
         .await
         .map_err(show)?
         .map_err(show)
+}
+
+#[tauri::command]
+async fn commit_staged(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+    review: StagedReview,
+    message: String,
+) -> Result<CommitResult, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.commit_staged(&thread_id, &review, &message)
+    })
+    .await
+    .map_err(show)?
+    .map_err(show)
 }
 
 #[tauri::command]
@@ -379,6 +408,8 @@ fn main() {
             cleanup_path,
             remove_thread_worktree,
             delete_thread_branch,
+            staged_review,
+            commit_staged,
             list_thread_models,
             set_thread_model,
             draft_handoff,

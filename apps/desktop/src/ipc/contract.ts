@@ -90,6 +90,9 @@ export type FileDiff = { binary: boolean; hunks: { header: string; rows: DiffRow
  * The backend as the UI sees it. Each method is one Tauri command of the same
  * name in snake_case (`listProjects` is `list_projects`).
  */
+export interface StagedReview { branch: string; head: string | null; files: { status: string; path: number[] }[]; stagedIdentity: number[] }
+export interface CommitResult { branch: string; id: string; hooksChanged: boolean }
+
 export interface Ipc {
   listAgents(): Promise<InstalledAgent[]>;
   /** Tokens and turns per agent and model, computed from the local database. */
@@ -112,6 +115,8 @@ export interface Ipc {
   cleanupPath(threadId: ThreadId): Promise<string | null>;
   removeThreadWorktree(threadId: ThreadId): Promise<void>;
   deleteThreadBranch(threadId: ThreadId): Promise<void>;
+  stagedReview(threadId: ThreadId): Promise<StagedReview>;
+  commitStaged(threadId: ThreadId, review: StagedReview, message: string): Promise<CommitResult>;
   listThreadModels(threadId: ThreadId): Promise<ThreadModels>;
   setThreadModel(threadId: ThreadId, modelId: string): Promise<ThreadSummary>;
   /** Builds an editable preamble locally; starts nothing. */
