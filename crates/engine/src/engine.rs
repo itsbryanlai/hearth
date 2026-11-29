@@ -4,9 +4,9 @@ use crate::agents::{
     AgentItem, AgentSession, AgentStream, EnvPassthrough, Registration, StreamItem,
 };
 use crate::api::{
-    AgentStatus, EngineError, EventSink, HandoffDraft, InstalledAgent, Project, ReviewTurn,
-    ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot, UsageRow,
-    WorktreeInfo, WorktreeReview,
+    AgentStatus, EngineError, EventSink, HandoffDraft, InstalledAgent, Project, PullRequest,
+    ReviewTurn, ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot,
+    UsageRow, WorktreeInfo, WorktreeReview,
 };
 use crate::coalesce::coalesce;
 use hearth_core::fsguard::FsGuard;
@@ -28,6 +28,33 @@ use tokio::time::Instant;
 const FLUSH_EVERY: Duration = Duration::from_millis(16);
 const NEW_THREAD_TITLE: &str = "New thread";
 
+type OpenUrl = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// How Push and Open PR reach the outside: the `gh` program (a dev override for
+/// stubs) and the step that shows a pull request in the browser.
+#[derive(Clone)]
+pub struct ShipConfig {
+    pub gh_program: Option<PathBuf>,
+    pub open_url: OpenUrl,
+}
+
+impl Default for ShipConfig {
+    fn default() -> Self {
+        Self {
+            gh_program: None,
+            open_url: Arc::new(|url| {
+                std::process::Command::new("/usr/bin/open")
+                    .arg(url)
+                    .status()
+                    .map_err(|e| e.to_string())?
+                    .success()
+                    .then_some(())
+                    .ok_or_else(|| "Cannot open the browser.".to_owned())
+            }),
+        }
+    }
+}
+
 pub struct EngineConfig {
     /// `None` keeps the database in memory.
     pub db_path: Option<PathBuf>,
@@ -46,6 +73,7 @@ struct Inner {
     store: Mutex<Store>,
     guard: Mutex<FsGuard>,
     home: PathBuf,
+    ship: Mutex<ShipConfig>,
     snapshot_parent: Option<PathBuf>,
     #[cfg(unix)]
     reviews: Mutex<HashMap<ThreadId, LiveReviewState>>,
@@ -247,6 +275,7 @@ impl Engine {
                 store: Mutex::new(store),
                 guard: Mutex::new(FsGuard::new(roots, config.home.clone())),
                 home: config.home,
+                ship: Mutex::new(ShipConfig::default()),
                 snapshot_parent,
                 #[cfg(unix)]
                 reviews: Default::default(),
@@ -409,8 +438,11 @@ impl Engine {
         review: &hearth_core::git::StagedReview,
         message: &str,
     ) -> Result<hearth_core::git::CommitResult, EngineError> {
-        let _reservation = self.reserve_commit(thread)?;
+        let _reservation = self.reserve_git(thread, "committing")?;
         let cwd = self.git_checkout(thread)?;
+        if self.push_review_required(thread)?.is_some() {
+            return Err("Review the hook-changed commit in Ship before committing again.".into());
+        }
         let result = match hearth_core::git::commit_staged(&cwd, &self.inner.home, review, message)
         {
             Ok(result) => result,
@@ -425,7 +457,7 @@ impl Engine {
             }
         };
         if result.hooks_changed {
-            // Marker for a future Push step: this commit needs a fresh review first.
+            // Push and Commit refuse until the user has reviewed this commit in Ship.
             // Only a later hook-changed commit replaces it; a plain commit leaves it.
             lock(&self.inner.store).set_setting(
                 &push_review_key(&cwd),
@@ -440,6 +472,95 @@ impl Engine {
         let cwd = self.git_checkout(thread)?;
         let value = lock(&self.inner.store).get_setting(&push_review_key(&cwd))?;
         Ok(value.and_then(|v| v.as_str().map(str::to_owned)))
+    }
+
+    /// Replaces the `gh` program and browser step (tests and the dev hook).
+    pub fn set_ship_config(&self, config: ShipConfig) {
+        *lock(&self.inner.ship) = config;
+    }
+
+    /// The hook-changed commit and its files, to look at before pushing.
+    pub fn pending_push_review(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Option<hearth_core::git::PushReview>, EngineError> {
+        let Some(commit) = self.push_review_required(thread)? else {
+            return Ok(None);
+        };
+        let cwd = self.git_checkout(thread)?;
+        let files =
+            hearth_core::git::commit_files(&cwd, &self.inner.home, &commit).map_err(EngineError)?;
+        Ok(Some(hearth_core::git::PushReview { commit, files }))
+    }
+
+    /// Clears the review marker, only while it still names `commit`.
+    pub fn confirm_push_review(&self, thread: &ThreadId, commit: &str) -> Result<(), EngineError> {
+        let _reservation = self.reserve_git(thread, "confirming the review")?;
+        let cwd = self.git_checkout(thread)?;
+        let key = push_review_key(&cwd);
+        let mut store = lock(&self.inner.store);
+        let current = store
+            .get_setting(&key)?
+            .and_then(|v| v.as_str().map(str::to_owned));
+        if current.as_deref() != Some(commit) {
+            return Err("A different commit now needs review; review it first.".into());
+        }
+        store.set_setting(&key, &Value::Null)?;
+        Ok(())
+    }
+
+    pub fn push_branch(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<hearth_core::git::PushResult, EngineError> {
+        let _reservation = self.reserve_git(thread, "pushing")?;
+        let cwd = self.git_checkout(thread)?;
+        if self.push_review_required(thread)?.is_some() {
+            return Err("Review the hook-changed commit first.".into());
+        }
+        hearth_core::git::push_branch(&cwd, &self.inner.home).map_err(EngineError)
+    }
+
+    pub fn pr_draft(&self, thread: &ThreadId) -> Result<hearth_core::git::PrDraft, EngineError> {
+        let cwd = self.git_checkout(thread)?;
+        hearth_core::git::pr_draft(&cwd, &self.inner.home).map_err(EngineError)
+    }
+
+    /// Reuses the branch's existing pull request, else creates one; shows it in
+    /// the browser only when the link is a GitHub pull request.
+    pub fn open_pr(
+        &self,
+        thread: &ThreadId,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest, EngineError> {
+        let _reservation = self.reserve_git(thread, "opening a pull request")?;
+        let cwd = self.git_checkout(thread)?;
+        let home = &self.inner.home;
+        let branch = hearth_core::git::pr_branch(&cwd, home).map_err(EngineError)?;
+        let ship = lock(&self.inner.ship).clone();
+        let gh = hearth_core::github::find_gh(
+            home,
+            ship.gh_program.as_deref(),
+            std::env::var_os("PATH"),
+        )
+        .map_err(EngineError)?;
+        let (url, created) = match hearth_core::github::existing_pr(&gh, &cwd, home, &branch) {
+            Some(url) => (url, false),
+            None => {
+                if title.trim().is_empty() {
+                    return Err("Enter a pull request title.".into());
+                }
+                let url = hearth_core::github::create_pr(&gh, &cwd, home, &branch, title, body)
+                    .map_err(EngineError)?;
+                (url, true)
+            }
+        };
+        if hearth_core::github::is_pr_url(&url) {
+            // The pull request exists either way; a missing browser is not an error.
+            let _ = (ship.open_url)(&url);
+        }
+        Ok(PullRequest { url, created })
     }
 
     pub async fn create_thread(
@@ -1326,15 +1447,19 @@ impl Engine {
         Ok(store.thread_ids_in_checkout(&thread.cwd)?)
     }
 
-    fn reserve_commit<'a>(&'a self, thread: &'a ThreadId) -> Result<ModelWork<'a>, EngineError> {
+    fn reserve_git<'a>(
+        &'a self,
+        thread: &'a ThreadId,
+        verb: &str,
+    ) -> Result<ModelWork<'a>, EngineError> {
         let store = lock(&self.inner.store);
         if store.get_thread(thread)?.status == ThreadStatus::Archived {
-            return Err("Restore this thread before committing.".into());
+            return Err(format!("Restore this thread before {verb}.").into());
         }
         let peers = Self::threads_in_checkout(&store, thread)?;
         let mut work = lock(&self.inner.work);
         if peers.iter().any(|id| work.contains_key(id)) {
-            return Err("Wait for work in this checkout to finish before committing.".into());
+            return Err(format!("Wait for work in this checkout to finish before {verb}.").into());
         }
         work.insert(thread.clone(), ThreadWork::Commit);
         Ok(ModelWork(&self.inner, thread))

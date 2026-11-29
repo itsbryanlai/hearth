@@ -201,6 +201,19 @@ export function createMockIpc(options: Options = {}): Ipc {
     async commitStaged() {
       throw new Error("No staged files to commit.");
     },
+    async pendingPushReview() {
+      return null;
+    },
+    async confirmPushReview() {},
+    async pushBranch() {
+      throw new Error("The demo has no remote to push to.");
+    },
+    async prDraft() {
+      return { title: "", body: "" };
+    },
+    async openPr() {
+      throw new Error("The demo cannot open a pull request.");
+    },
     async setThreadModel(threadId, modelId) {
       const index = threads.findIndex((t) => t.id === threadId);
       const thread = threads[index];

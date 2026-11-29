@@ -2,6 +2,7 @@
 
 pub mod fsguard;
 pub mod git;
+pub mod github;
 pub mod snapshot;
 pub mod store;
 

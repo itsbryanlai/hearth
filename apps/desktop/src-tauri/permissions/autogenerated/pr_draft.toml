@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pr-draft"
+description = "Enables the pr_draft command without any pre-configured scope."
+commands.allow = ["pr_draft"]
+
+[[permission]]
+identifier = "deny-pr-draft"
+description = "Denies the pr_draft command without any pre-configured scope."
+commands.deny = ["pr_draft"]

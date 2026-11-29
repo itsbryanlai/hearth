@@ -2599,3 +2599,310 @@ async fn commit_waits_for_another_thread_in_the_same_checkout() {
         .commit_staged(&second, &review, "test commit")
         .unwrap();
 }
+
+struct Ship {
+    w: World,
+    engine: Engine,
+    thread: ThreadId,
+    opened: Arc<std::sync::Mutex<Vec<String>>>,
+    gh_dir: PathBuf,
+}
+
+const PR3: &str = "https://github.com/o/r/pull/3";
+const PR7: &str = "https://github.com/o/r/pull/7";
+
+const STUB_GH: &str = r#"#!/bin/sh
+dir="${0%/*}"
+printf '%s|' "$@" >> "$dir/gh.log"
+echo >> "$dir/gh.log"
+if [ "$1 $2" = "pr view" ]; then
+  if [ -f "$dir/existing" ]; then cat "$dir/existing"; exit 0; fi
+  echo "no pull requests found" >&2
+  exit 1
+fi
+if [ "$1 $2" = "pr create" ]; then
+  cat > "$dir/body.txt"
+  cat "$dir/created"
+  exit 0
+fi
+exit 2
+"#;
+
+/// A repo with a local bare `origin` (when `remote`), a stub `gh` and a
+/// browser step that only records the link.
+async fn ship_world(remote: bool) -> Ship {
+    let w = world();
+    init_git(&w);
+    configure_git_user(&w);
+    if remote {
+        let bare = w.home.parent().unwrap().join("origin.git");
+        std::fs::create_dir(&bare).unwrap();
+        git_in(&bare, &["init", "--bare", "-q"]);
+        git_in(
+            &w.project,
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+        );
+    }
+    let gh_dir = w.home.parent().unwrap().join("gh-stub");
+    std::fs::create_dir(&gh_dir).unwrap();
+    let gh = gh_dir.join("gh");
+    std::fs::write(&gh, STUB_GH).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(gh_dir.join("created"), format!("{PR7}\n")).unwrap();
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = opened.clone();
+    engine.set_ship_config(hearth_engine::ShipConfig {
+        gh_program: Some(gh),
+        open_url: Arc::new(move |url| {
+            sink.lock().unwrap().push(url.to_owned());
+            Ok(())
+        }),
+    });
+    let thread = thread_of(&engine, &w).await;
+    Ship {
+        w,
+        engine,
+        thread,
+        opened,
+        gh_dir,
+    }
+}
+
+fn remote_head(s: &Ship, branch: &str) -> String {
+    let bare = s.w.home.parent().unwrap().join("origin.git");
+    git_in(&bare, &["rev-parse", branch])
+}
+
+fn current_branch(s: &Ship) -> String {
+    git_in(&s.w.project, &["symbolic-ref", "--short", "HEAD"])
+}
+
+// Fails if push does not reach the remote, does not set upstream, or a repeat push errors.
+#[tokio::test]
+async fn push_sends_branch_and_sets_upstream_and_repeats() {
+    let s = ship_world(true).await;
+    let branch = current_branch(&s);
+    for _ in 0..2 {
+        let result = s.engine.push_branch(&s.thread).unwrap();
+        assert_eq!(result.remote, "origin");
+        assert_eq!(result.branch, branch);
+        assert_eq!(result.head, git_in(&s.w.project, &["rev-parse", "HEAD"]));
+    }
+    assert_eq!(
+        remote_head(&s, &branch),
+        git_in(&s.w.project, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git_in(
+            &s.w.project,
+            &["config", &format!("branch.{branch}.remote")]
+        ),
+        "origin"
+    );
+}
+
+// Fails if a hook-changed commit can be pushed before it is reviewed, or the review does not clear it.
+#[tokio::test]
+async fn push_refused_while_hook_commit_unreviewed() {
+    let s = ship_world(true).await;
+    global_hook(
+        &s.w,
+        "pre-commit",
+        "#!/bin/sh\nprintf formatted > tracked\ngit add tracked\n",
+    );
+    std::fs::write(s.w.project.join("tracked"), "staged").unwrap();
+    git_in(&s.w.project, &["add", "tracked"]);
+    let review = s.engine.staged_review(&s.thread).unwrap();
+    let commit = s
+        .engine
+        .commit_staged(&s.thread, &review, "change")
+        .unwrap();
+    assert!(commit.hooks_changed);
+    let error = s.engine.push_branch(&s.thread).unwrap_err();
+    assert!(error.to_string().contains("Review the hook-changed commit"));
+    let pending = s.engine.pending_push_review(&s.thread).unwrap().unwrap();
+    assert_eq!(pending.commit, commit.id);
+    assert_eq!(pending.files.len(), 1);
+    assert_eq!(pending.files[0].path, b"tracked");
+    // A stale id must not clear a marker that names another commit.
+    assert!(
+        s.engine
+            .confirm_push_review(&s.thread, &"0".repeat(40))
+            .is_err()
+    );
+    assert!(s.engine.push_branch(&s.thread).is_err());
+    // Fails if another commit can bury the unreviewed hook-changed one.
+    std::fs::write(s.w.project.join("tracked"), "more").unwrap();
+    git_in(&s.w.project, &["add", "tracked"]);
+    let review = s.engine.staged_review(&s.thread).unwrap();
+    let error = s
+        .engine
+        .commit_staged(&s.thread, &review, "again")
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("before committing again"),
+        "{error}"
+    );
+    s.engine.confirm_push_review(&s.thread, &commit.id).unwrap();
+    assert_eq!(s.engine.pending_push_review(&s.thread).unwrap(), None);
+    // Allowed once reviewed (the hook marks this new commit for review again).
+    let again = s.engine.commit_staged(&s.thread, &review, "again").unwrap();
+    s.engine.confirm_push_review(&s.thread, &again.id).unwrap();
+    s.engine.push_branch(&s.thread).unwrap();
+}
+
+// Fails if push proceeds on a detached HEAD or without a remote.
+#[tokio::test]
+async fn push_refused_when_detached_or_without_remote() {
+    for (remote, detach, expected) in [
+        (true, true, "detached"),
+        (false, false, "No remote named `origin`"),
+    ] {
+        let s = ship_world(remote).await;
+        if detach {
+            git_in(&s.w.project, &["checkout", "-q", "--detach"]);
+        }
+        let error = s.engine.push_branch(&s.thread).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+// Fails if a pull request can be opened for a branch whose latest commit is not on the remote.
+#[tokio::test]
+async fn open_pr_refused_before_push() {
+    let s = ship_world(true).await;
+    let error = s.engine.open_pr(&s.thread, "Title", "Body").unwrap_err();
+    assert!(error.to_string().contains("Push this branch first"));
+    s.engine.push_branch(&s.thread).unwrap();
+    std::fs::write(s.w.project.join("tracked"), "newer").unwrap();
+    git_in(&s.w.project, &["commit", "-qam", "newer"]);
+    assert!(s.engine.open_pr(&s.thread, "Title", "Body").is_err());
+    assert!(!s.gh_dir.join("gh.log").exists());
+}
+
+// Fails if an existing pull request is not reused, or a second one is created.
+#[tokio::test]
+async fn open_pr_reuses_existing_pull_request() {
+    let s = ship_world(true).await;
+    s.engine.push_branch(&s.thread).unwrap();
+    std::fs::write(s.gh_dir.join("existing"), format!("OPEN\t{PR3}\n")).unwrap();
+    let pr = s.engine.open_pr(&s.thread, "Title", "Body").unwrap();
+    assert_eq!(pr.url, PR3);
+    assert!(!pr.created);
+    let log = std::fs::read_to_string(s.gh_dir.join("gh.log")).unwrap();
+    assert!(!log.contains("pr|create"));
+    assert_eq!(
+        *s.opened.lock().unwrap(),
+        vec!["https://github.com/o/r/pull/3"]
+    );
+}
+
+// Fails if a closed or merged pull request is reused instead of creating a new one.
+#[tokio::test]
+async fn pr_closed_or_merged_existing_is_not_reused() {
+    for state in ["MERGED", "CLOSED"] {
+        let s = ship_world(true).await;
+        s.engine.push_branch(&s.thread).unwrap();
+        std::fs::write(s.gh_dir.join("existing"), format!("{state}\t{PR3}\n")).unwrap();
+        let pr = s.engine.open_pr(&s.thread, "Title", "Body").unwrap();
+        assert!(pr.created, "{state}");
+        assert_eq!(pr.url, PR7);
+    }
+}
+
+// Fails if a branch named like a git option can be pushed.
+#[tokio::test]
+async fn push_refused_for_branch_starting_with_dash() {
+    let s = ship_world(true).await;
+    git_in(&s.w.project, &["symbolic-ref", "HEAD", "refs/heads/-x"]);
+    let error = s.engine.push_branch(&s.thread).unwrap_err();
+    assert!(error.to_string().contains("starts with `-`"), "{error}");
+}
+
+// Fails if a push error repeats a password embedded in a URL that Git or a hook printed.
+#[tokio::test]
+async fn push_error_hides_remote_url_credentials() {
+    let s = ship_world(true).await;
+    // The reserved .invalid host never resolves; the hook only prints the URL and refuses.
+    global_hook(
+        &s.w,
+        "pre-push",
+        "#!/bin/sh\necho 'cannot reach ssh://user:secret@remote.invalid/x.git' >&2\nexit 1\n",
+    );
+    let error = s.engine.push_branch(&s.thread).unwrap_err().to_string();
+    assert!(error.contains("ssh://***@remote.invalid"), "{error}");
+    assert!(!error.contains("secret"), "{error}");
+}
+
+// Fails if the pushed ref is not the HEAD that was resolved before the push.
+#[tokio::test]
+async fn push_sends_the_reviewed_head_and_returns_it() {
+    let s = ship_world(true).await;
+    let before = git_in(&s.w.project, &["rev-parse", "HEAD"]);
+    let result = s.engine.push_branch(&s.thread).unwrap();
+    assert_eq!(result.head, before);
+    assert_eq!(remote_head(&s, &result.branch), before);
+}
+
+// Fails if create drops the head branch, the title, or the body on stdin.
+#[tokio::test]
+async fn open_pr_creates_with_head_title_and_body_on_stdin() {
+    let s = ship_world(true).await;
+    let branch = current_branch(&s);
+    s.engine.push_branch(&s.thread).unwrap();
+    let pr = s
+        .engine
+        .open_pr(&s.thread, "My title", "Line one\nLine two")
+        .unwrap();
+    assert!(pr.created);
+    assert_eq!(pr.url, "https://github.com/o/r/pull/7");
+    let log = std::fs::read_to_string(s.gh_dir.join("gh.log")).unwrap();
+    assert!(log.contains(&format!("pr|create|--head|{branch}|--title|My title|")));
+    assert_eq!(
+        std::fs::read_to_string(s.gh_dir.join("body.txt")).unwrap(),
+        "Line one\nLine two"
+    );
+    assert_eq!(
+        *s.opened.lock().unwrap(),
+        vec!["https://github.com/o/r/pull/7"]
+    );
+}
+
+// Fails if the browser step runs for a link that is not a GitHub pull request.
+#[tokio::test]
+async fn open_pr_browser_only_for_github_pull_links() {
+    for (link, opens) in [
+        (PR7, true),
+        ("https://evil.invalid/o/r/pull/7", false),
+        // The "/files" suffix is the rejected part.
+        (format!("{PR7}/files").as_str(), false),
+        ("https://github.com/./r/pull/7", false),
+        ("https://github.com/o/../pull/7", false),
+        ("file:///etc/passwd", false),
+    ] {
+        let s = ship_world(true).await;
+        s.engine.push_branch(&s.thread).unwrap();
+        std::fs::write(s.gh_dir.join("created"), format!("{link}\n")).unwrap();
+        if link.starts_with("file:") {
+            // The create step only trusts https links in gh's output.
+            assert!(s.engine.open_pr(&s.thread, "T", "B").is_err());
+        } else {
+            s.engine.open_pr(&s.thread, "T", "B").unwrap();
+        }
+        assert_eq!(s.opened.lock().unwrap().len(), usize::from(opens), "{link}");
+    }
+}
+
+// Fails if a missing gh gives anything but the install instruction.
+#[tokio::test]
+async fn open_pr_without_gh_says_how_to_install() {
+    let s = ship_world(true).await;
+    s.engine.push_branch(&s.thread).unwrap();
+    s.engine.set_ship_config(hearth_engine::ShipConfig {
+        gh_program: Some(s.gh_dir.join("missing")),
+        ..Default::default()
+    });
+    let error = s.engine.open_pr(&s.thread, "T", "B").unwrap_err();
+    assert!(error.to_string().contains("Install GitHub CLI (gh)"));
+}

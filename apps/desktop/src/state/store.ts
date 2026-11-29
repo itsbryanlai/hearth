@@ -2,6 +2,10 @@ import type { AgentId, ApprovalDecision } from "@hearth/protocol";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   CommitResult,
+  PrDraft,
+  PullRequest,
+  PushResult,
+  PushReview,
   StagedReview,
   InstalledAgent,
   Ipc,
@@ -58,6 +62,11 @@ export type AppState = {
   deleteThreadBranch(threadId: string): Promise<void>;
   stagedReview(threadId: string): Promise<StagedReview>;
   commitStaged(threadId: string, review: StagedReview, message: string): Promise<CommitResult>;
+  pendingPushReview(threadId: string): Promise<PushReview | null>;
+  confirmPushReview(threadId: string, commit: string): Promise<void>;
+  pushBranch(threadId: string): Promise<PushResult>;
+  prDraft(threadId: string): Promise<PrDraft>;
+  openPr(threadId: string, title: string, body: string): Promise<PullRequest>;
   loadModels(threadId: string): Promise<void>;
   setModel(threadId: string, modelId: string): Promise<void>;
   send(text: string): Promise<void>;
@@ -238,6 +247,11 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
         try { return await ipc.commitStaged(threadId, review, message); }
         finally { pendingCommits.delete(threadId); }
       },
+      pendingPushReview: (threadId) => ipc.pendingPushReview(threadId),
+      confirmPushReview: (threadId, commit) => ipc.confirmPushReview(threadId, commit),
+      pushBranch: (threadId) => ipc.pushBranch(threadId),
+      prDraft: (threadId) => ipc.prDraft(threadId),
+      openPr: (threadId, title, body) => ipc.openPr(threadId, title, body),
       async createThread(projectId, agent, base, parent) {
         try {
           const thread = await ipc.createThread(projectId, agent, base, parent);

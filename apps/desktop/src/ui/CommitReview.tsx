@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import type { CommitResult, StagedReview } from "../ipc/contract";
 import { useApp } from "../state/context";
 
-function StagedFiles({ files }: { files: StagedReview["files"] }) {
+export function StagedFiles({ files }: { files: StagedReview["files"] }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line react-hooks/incompatible-library
   const rows = useVirtualizer({ count: files.length, getScrollElement: () => scrollRef.current, estimateSize: () => 28, overscan: 6 });

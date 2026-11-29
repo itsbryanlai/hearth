@@ -3,6 +3,7 @@ import { Changes } from "./Changes";
 import type { InstalledAgent, ThreadSummary } from "../ipc/contract";
 import { useApp } from "../state/context";
 import { CommitReview } from "./CommitReview";
+import { ShipPanel } from "./ShipPanel";
 import { Composer } from "./Composer";
 import { TranscriptView } from "./Transcript";
 
@@ -148,6 +149,7 @@ export function ThreadView() {
           void cleanupPath(thread.id).then((path) => path ? setCleanup({ threadId: thread.id, path, action: null }) : setCleanupError("This thread has no worktree."), (error: unknown) => setCleanupError(String(error)));
         }}>Worktree cleanup</button> : null}
         {thread ? <CommitReview key={thread.id} threadId={thread.id} disabled={running || thread.archived || archivePending} /> : null}
+        {thread ? <ShipPanel key={`ship-${thread.id}`} threadId={thread.id} disabled={running || thread.archived || archivePending} /> : null}
         {thread ? <span className="muted">{thread.archived ? "archived" : running ? "running" : "idle"}</span> : null}
       </header>
       {cleanup && cleanup.threadId === threadId ? <section aria-label="Worktree cleanup">

@@ -78,6 +78,11 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     startHandoff: vi.fn<Ipc["startHandoff"]>(async () => ({ ...THREAD, agent: "qwen-code" })),
     stagedReview: vi.fn<Ipc["stagedReview"]>(async () => ({ branch: "main", head: null, files: [], stagedIdentity: [] })),
     commitStaged: vi.fn<Ipc["commitStaged"]>(async () => ({ branch: "main", id: "abc", hooksChanged: false })),
+    pendingPushReview: vi.fn<Ipc["pendingPushReview"]>(async () => null),
+    confirmPushReview: vi.fn<Ipc["confirmPushReview"]>(async () => {}),
+    pushBranch: vi.fn<Ipc["pushBranch"]>(async () => ({ remote: "origin", branch: "main", head: "abc" })),
+    prDraft: vi.fn<Ipc["prDraft"]>(async () => ({ title: "Subject", body: "Body" })),
+    openPr: vi.fn<Ipc["openPr"]>(async () => ({ url: "https://github.com/o/r/pull/1", created: true })),
     sendMessage: vi.fn(async () => THREAD),
     answerApproval: vi.fn(async () => {}),
     cancelTurn: vi.fn(async () => {}),
@@ -668,4 +673,36 @@ test("switching threads clears the review and empty stage cannot be committed", 
   await screen.findByText("No staged files.");
   expect((screen.getByRole("button", { name: "Commit staged files" }) as HTMLButtonElement).disabled).toBe(true);
   expect(ipc.commitStaged).not.toHaveBeenCalled();
+});
+
+// Fails if opening the panel pushes or opens a PR, or a click sends anything but the edited title and body.
+test("ship panel pushes and opens a pull request only on click, with the edited text", async () => {
+  const { ipc } = fakeIpc();
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
+  await vi.waitFor(() => expect((screen.getByLabelText("Pull request title") as HTMLInputElement).value).toBe("Subject"));
+  expect(ipc.pushBranch).not.toHaveBeenCalled();
+  expect(ipc.openPr).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await screen.findByText("Pushed main to origin.");
+  expect(ipc.pushBranch).toHaveBeenCalledExactlyOnceWith("th");
+  expect(ipc.openPr).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Pull request title"), { target: { value: "Edited" } });
+  fireEvent.change(screen.getByLabelText("Pull request description"), { target: { value: "Edited body" } });
+  fireEvent.click(screen.getByRole("button", { name: "Open pull request" }));
+  await screen.findByText("Opened pull request: https://github.com/o/r/pull/1");
+  expect(ipc.openPr).toHaveBeenCalledExactlyOnceWith("th", "Edited", "Edited body");
+});
+
+// Fails if Push is allowed while a hook-changed commit is unreviewed.
+test("ship panel blocks push until the hook-changed commit is marked reviewed", async () => {
+  const { ipc } = fakeIpc();
+  ipc.pendingPushReview.mockResolvedValue({ commit: "def", files: [{ status: "M", path: [97] }] });
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
+  await screen.findByText("A Git hook changed commit def. Review its files before pushing.");
+  expect((screen.getByRole("button", { name: "Push" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Mark commit reviewed" }));
+  await vi.waitFor(() => expect((screen.getByRole("button", { name: "Push" }) as HTMLButtonElement).disabled).toBe(false));
+  expect(ipc.confirmPushReview).toHaveBeenCalledExactlyOnceWith("th", "def");
 });

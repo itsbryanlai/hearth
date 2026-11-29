@@ -159,3 +159,11 @@ impl From<String> for EngineError {
         Self(s)
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequest {
+    pub url: String,
+    /// False when the branch already had a pull request that was reused.
+    pub created: bool,
+}
