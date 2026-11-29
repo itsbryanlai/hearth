@@ -48,6 +48,29 @@ pub struct CommitResult {
     pub hooks_changed: bool,
 }
 
+/// A refused or suspect commit. `committed` holds the id when Git did create a
+/// commit, so the caller can still require a review of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitError {
+    pub message: String,
+    pub committed: Option<String>,
+}
+
+impl From<String> for CommitError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            committed: None,
+        }
+    }
+}
+
+impl From<&str> for CommitError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 fn local_command(cwd: &Path, home: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -137,9 +160,21 @@ pub fn commit_staged(
     home: &Path,
     review: &StagedReview,
     message: &str,
-) -> Result<CommitResult, String> {
+) -> Result<CommitResult, CommitError> {
     if message.trim().is_empty() {
         return Err("Enter a commit message.".into());
+    }
+    for (name, label) in [
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ] {
+        if git(cwd, home, &["rev-parse", "-q", "--verify", name]).is_ok() {
+            return Err(format!(
+                "A {label} is in progress in this checkout; finish or abort it in a terminal, then review again."
+            )
+            .into());
+        }
     }
     let current = staged_review(cwd, home)?;
     if current.files.is_empty() {
@@ -170,19 +205,25 @@ pub fn commit_staged(
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        return Err(format!("Git refused the commit: {details}"));
+        return Err(format!("Git refused the commit: {details}").into());
     }
     let id = git(cwd, home, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    let parents = git(cwd, home, &["rev-list", "--parents", "-n", "1", &id])?;
+    let created = |message: String| CommitError {
+        message,
+        committed: Some(id.clone()),
+    };
+    let branch =
+        git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(created)?;
+    let parents = git(cwd, home, &["rev-list", "--parents", "-n", "1", &id]).map_err(created)?;
     let mut fields = parents.split_whitespace();
     let recorded_id = fields.next();
     let parent = fields.next();
     if branch != review.branch
         || recorded_id != Some(id.as_str())
         || parent != review.head.as_deref()
+        || fields.next().is_some()
     {
-        return Err("Git reported success, but the branch or commit parent changed; inspect the checkout before continuing.".into());
+        return Err(created("Git reported success, but the branch or commit parents changed; inspect the checkout before continuing.".into()));
     }
     // Same record format as the reviewed `diff --cached --raw -z`; a hook that
     // re-staged or reformatted files makes the commit's own change set differ.
@@ -200,12 +241,12 @@ pub fn commit_staged(
             &id,
         ])
         .output()
-        .map_err(|e| format!("Cannot run Git: {e}"))?;
+        .map_err(|e| created(format!("Cannot run Git: {e}")))?;
     if !committed.status.success() {
-        return Err(format!(
+        return Err(created(format!(
             "Committed {id}, but could not verify it against the review: {}",
             String::from_utf8_lossy(&committed.stderr).trim()
-        ));
+        )));
     }
     let hooks_changed = committed.stdout != review.staged_identity;
     Ok(CommitResult {

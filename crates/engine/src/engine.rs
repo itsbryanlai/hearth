@@ -129,8 +129,9 @@ struct LiveModel {
     applied_choice: Option<String>,
 }
 
-fn push_review_key(thread: &ThreadId) -> String {
-    format!("push-review:{}", thread.0)
+/// Keyed by checkout: every thread sharing it must see the marker.
+fn push_review_key(checkout: &Path) -> String {
+    format!("push-review:{}", checkout.display())
 }
 
 enum ThreadWork {
@@ -410,13 +411,24 @@ impl Engine {
     ) -> Result<hearth_core::git::CommitResult, EngineError> {
         let _reservation = self.reserve_commit(thread)?;
         let cwd = self.git_checkout(thread)?;
-        let result = hearth_core::git::commit_staged(&cwd, &self.inner.home, review, message)
-            .map_err(EngineError)?;
+        let result = match hearth_core::git::commit_staged(&cwd, &self.inner.home, review, message)
+        {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(id) = &error.committed {
+                    lock(&self.inner.store).set_setting(
+                        &push_review_key(&cwd),
+                        &serde_json::Value::String(id.clone()),
+                    )?;
+                }
+                return Err(EngineError(error.message));
+            }
+        };
         if result.hooks_changed {
             // Marker for a future Push step: this commit needs a fresh review first.
             // Only a later hook-changed commit replaces it; a plain commit leaves it.
             lock(&self.inner.store).set_setting(
-                &push_review_key(thread),
+                &push_review_key(&cwd),
                 &serde_json::Value::String(result.id.clone()),
             )?;
         }
@@ -425,7 +437,8 @@ impl Engine {
 
     /// The commit a Git hook changed that the user has not reviewed yet, if any.
     pub fn push_review_required(&self, thread: &ThreadId) -> Result<Option<String>, EngineError> {
-        let value = lock(&self.inner.store).get_setting(&push_review_key(thread))?;
+        let cwd = self.git_checkout(thread)?;
+        let value = lock(&self.inner.store).get_setting(&push_review_key(&cwd))?;
         Ok(value.and_then(|v| v.as_str().map(str::to_owned)))
     }
 
