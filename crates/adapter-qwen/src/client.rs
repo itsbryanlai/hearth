@@ -20,6 +20,25 @@ use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 
 const MODEL_PERSIST_KEY: &str = "qwen.session.modelPersistDefault";
 
+/// A local stdio MCP server to hand the agent for this session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+impl McpServer {
+    fn acp(servers: Option<&McpServer>) -> Value {
+        Value::Array(
+            servers
+                .map(|s| json!({"name": s.name, "command": s.command, "args": s.args, "env": []}))
+                .into_iter()
+                .collect(),
+        )
+    }
+}
+
 /// How to start the agent. The caller decides the environment: spawn clears
 /// the inherited one and sets exactly `env`.
 #[derive(Debug, Clone)]
@@ -308,10 +327,17 @@ impl QwenProcess {
         })
     }
 
-    pub async fn new_session(&self, cwd: &Path) -> Result<(String, SessionModels), AdapterError> {
+    pub async fn new_session(
+        &self,
+        cwd: &Path,
+        mcp: Option<&McpServer>,
+    ) -> Result<(String, SessionModels), AdapterError> {
         let res = self
             .shared
-            .request("session/new", json!({"cwd": cwd, "mcpServers": []}))
+            .request(
+                "session/new",
+                json!({"cwd": cwd, "mcpServers": McpServer::acp(mcp)}),
+            )
             .await?;
         let id = res
             .get("sessionId")
@@ -323,14 +349,19 @@ impl QwenProcess {
     }
 
     /// Resume a session; the agent replays its history before answering.
-    pub async fn load_session(&self, id: &str, cwd: &Path) -> Result<LoadedSession, AdapterError> {
+    pub async fn load_session(
+        &self,
+        id: &str,
+        cwd: &Path,
+        mcp: Option<&McpServer>,
+    ) -> Result<LoadedSession, AdapterError> {
         *self.shared.session_id.lock().unwrap() = Some(id.to_string());
         let mut events = self.events.clone().lock_owned().await;
         let res = self
             .shared
             .request(
                 "session/load",
-                json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                json!({"sessionId": id, "cwd": cwd, "mcpServers": McpServer::acp(mcp)}),
             )
             .await?;
         // The reader queues every replayed update before it routes the response.

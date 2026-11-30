@@ -406,7 +406,28 @@ fn start_engine(app: &tauri::App) -> Result<Engine, Box<dyn std::error::Error>> 
         gh_program: std::env::var_os("HEARTH_GH_PROGRAM").map(PathBuf::from),
         ..ShipConfig::default()
     });
+    // Agents start this same binary as their local MCP helper (see `main`).
+    engine.set_mcp_helper(std::env::current_exe()?, vec!["--hearth-mcp".into()]);
     Ok(engine)
+}
+
+/// `hearth-desktop --hearth-mcp --socket <path> --token <t>`: the stdio MCP
+/// helper an agent launches. It never opens a window.
+fn run_mcp_helper(args: &[String]) -> ! {
+    let value = |flag: &str| {
+        args.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].clone())
+    };
+    let (Some(socket), Some(token)) = (value("--socket"), value("--token")) else {
+        eprintln!("usage: hearth-desktop --hearth-mcp --socket <path> --token <token>");
+        std::process::exit(2);
+    };
+    let code = match hearth_mcp_local::run_stdio(std::path::Path::new(&socket), &token) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    };
+    std::process::exit(code)
 }
 
 #[tauri::command]
@@ -442,6 +463,10 @@ fn plant_egress(app: &tauri::App) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--hearth-mcp") {
+        run_mcp_helper(&args);
+    }
     tauri::Builder::default()
         .setup(|app| {
             app.manage(start_engine(app)?);
@@ -486,6 +511,14 @@ fn main() {
             answer_approval,
             cancel_turn
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Hearth");
+        .build(tauri::generate_context!())
+        .expect("failed to build Hearth")
+        .run(|app, event| {
+            // Close the agents' local MCP sockets.
+            if let tauri::RunEvent::Exit = event
+                && let Some(engine) = app.try_state::<Engine>()
+            {
+                tauri::async_runtime::block_on(engine.shutdown());
+            }
+        });
 }

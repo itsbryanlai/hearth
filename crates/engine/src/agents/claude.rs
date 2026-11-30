@@ -1,9 +1,10 @@
 use super::login_shell_output;
 use super::{
-    AgentAdapter, AgentFuture, AgentItem, AgentSession, AgentStream, OpenSession, StreamItem,
+    AgentAdapter, AgentFuture, AgentItem, AgentSession, AgentStream, McpServerSpec, OpenSession,
+    StreamItem,
 };
 use crate::api::{AgentStatus, ModelChoice};
-use hearth_adapter_claude::{ClaudeProcess, Error, Item, SpawnConfig, TurnStream};
+use hearth_adapter_claude::{ClaudeProcess, Error, Item, McpServer, SpawnConfig, TurnStream};
 use hearth_protocol::{ApprovalDecision, ApprovalRequest, UserInput};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -70,7 +71,12 @@ impl ClaudeAdapter {
             .await
     }
 
-    async fn config(&self, cwd: &Path, resume_id: Option<&str>) -> Option<SpawnConfig> {
+    async fn config(
+        &self,
+        cwd: &Path,
+        resume_id: Option<&str>,
+        mcp: Option<&McpServerSpec>,
+    ) -> Option<SpawnConfig> {
         let paths = self.paths().await;
         let executable = match &self.program_override {
             Some(program) => program.clone(),
@@ -89,6 +95,11 @@ impl ClaudeAdapter {
                 |name| std::env::var_os(name),
             ),
             resume: resume_id.map(str::to_owned),
+            mcp: mcp.map(|server| McpServer {
+                name: server.name.clone(),
+                command: server.command.clone(),
+                args: server.args.clone(),
+            }),
         })
     }
 }
@@ -118,7 +129,7 @@ fn spawn_env(
 impl AgentAdapter for ClaudeAdapter {
     fn availability(&self) -> AgentFuture<'_, AgentStatus> {
         Box::pin(async move {
-            let Some(config) = self.config(&self.home, None).await else {
+            let Some(config) = self.config(&self.home, None, None).await else {
                 return AgentStatus::Missing;
             };
             match ClaudeProcess::detect(&config).await {
@@ -134,9 +145,10 @@ impl AgentAdapter for ClaudeAdapter {
         cwd: &'a Path,
         resume_id: Option<&'a str>,
         _passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         Box::pin(async move {
-            let config = self.config(cwd, resume_id).await.ok_or(
+            let config = self.config(cwd, resume_id, mcp).await.ok_or(
                 "Claude Code was not found. Install Claude Code and sign in from your terminal.",
             )?;
             let process = ClaudeProcess::spawn(&config)

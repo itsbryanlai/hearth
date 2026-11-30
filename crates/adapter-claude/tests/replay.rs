@@ -1,4 +1,4 @@
-use hearth_adapter_claude::{ClaudeProcess, Error, Item, SpawnConfig, TurnStream};
+use hearth_adapter_claude::{ClaudeProcess, Error, Item, McpServer, SpawnConfig, TurnStream};
 use hearth_protocol::{AgentEvent, ApprovalDecision, StopReason, ToolStatus};
 use std::path::Path;
 use tempfile::TempDir;
@@ -19,6 +19,7 @@ fn config(root: &TempDir, fixture: &str, scenario: &str) -> SpawnConfig {
             ("REPLAY_VERSION".into(), "2.1.328".into()),
         ],
         resume: None,
+        mcp: None,
     }
 }
 
@@ -192,6 +193,25 @@ async fn resumes_the_requested_native_session_and_reports_its_identity() {
     let items = collect(&mut client.prompt("Replay").await.unwrap()).await;
     assert!(matches!(items.first(), Some(Item::Session { id: resumed, .. }) if resumed == id));
     assert!(text(&items).contains("append the line \"alpha\" to notes.txt"));
+}
+
+#[tokio::test]
+async fn hands_the_agent_the_local_mcp_server_in_its_launch_arguments() {
+    // fails if the helper command never reaches `--mcp-config` (the stub asserts on it).
+    let root = TempDir::new().unwrap();
+    let mut config = config(&root, "simple", "verbatim");
+    config.mcp = Some(McpServer {
+        name: "hearth".into(),
+        command: "/app/hearth-desktop".into(),
+        args: vec!["--hearth-mcp".into(), "--token".into(), "t".into()],
+    });
+    config.env.push((
+        "REPLAY_MCP".into(),
+        r#"{"mcpServers":{"hearth":{"type":"stdio","command":"/app/hearth-desktop","args":["--hearth-mcp","--token","t"]}}}"#.into(),
+    ));
+    let client = ClaudeProcess::spawn(&config).await.unwrap();
+    let items = collect(&mut client.prompt("Replay").await.unwrap()).await;
+    assert!(text(&items).contains("Hello there friend"));
 }
 
 #[tokio::test]

@@ -50,6 +50,14 @@ pub struct OpenSession {
     pub model: Option<String>,
 }
 
+/// A local stdio MCP server the agent is told about for one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerSpec {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
 pub trait AgentAdapter: Send + Sync {
     fn availability(&self) -> AgentFuture<'_, AgentStatus>;
 
@@ -66,6 +74,7 @@ pub trait AgentAdapter: Send + Sync {
         cwd: &'a Path,
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
     ) -> AgentFuture<'a, Result<OpenSession, String>>;
 }
 

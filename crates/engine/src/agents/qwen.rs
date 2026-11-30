@@ -4,8 +4,8 @@
 //! the login shell. No value is ever logged, stored or emitted.
 
 use super::{
-    AgentAdapter, AgentFuture, AgentItem, AgentSession, AgentStream, EnvPassthrough, OpenSession,
-    StreamItem, login_shell_output, run_limited,
+    AgentAdapter, AgentFuture, AgentItem, AgentSession, AgentStream, EnvPassthrough, McpServerSpec,
+    OpenSession, StreamItem, login_shell_output, run_limited,
 };
 use crate::api::{AgentStatus, ModelChoice};
 use hearth_adapter_qwen::QwenProcess;
@@ -221,11 +221,17 @@ impl AgentAdapter for QwenAdapter {
         cwd: &'a Path,
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         Box::pin(async move {
             let launcher = self.0.clone();
             let spawn_cwd = cwd.to_path_buf();
             let names = passthrough.to_vec();
+            let server = mcp.map(|server| hearth_adapter_qwen::McpServer {
+                name: server.name.clone(),
+                command: server.command.clone(),
+                args: server.args.clone(),
+            });
             let config =
                 tokio::task::spawn_blocking(move || launcher.spawn_config(&spawn_cwd, &names))
                     .await
@@ -237,7 +243,7 @@ impl AgentAdapter for QwenAdapter {
                 .map_err(|e| with_auth_hint(&e.to_string()))?;
             let resumed = match resume_id {
                 Some(id) => process
-                    .load_session(id, cwd)
+                    .load_session(id, cwd, server.as_ref())
                     .await
                     .ok()
                     .map(|s| (id.to_owned(), s.models)),
@@ -247,7 +253,7 @@ impl AgentAdapter for QwenAdapter {
             let (external_id, models) = match resumed {
                 Some(value) => value,
                 None => process
-                    .new_session(cwd)
+                    .new_session(cwd, server.as_ref())
                     .await
                     .map_err(|e| with_auth_hint(&e.to_string()))?,
             };

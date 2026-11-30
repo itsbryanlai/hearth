@@ -1,6 +1,6 @@
 //! The real client against the replay stub (`qwen-replay`).
 
-use hearth_adapter_qwen::{AdapterItem, AdapterStream, QwenProcess, SpawnConfig};
+use hearth_adapter_qwen::{AdapterItem, AdapterStream, McpServer, QwenProcess, SpawnConfig};
 use hearth_protocol::{AgentEvent, ApprovalDecision, ApprovalOptionKind, StopReason, UserInput};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ fn start(name: &str, env: &[(&str, &str)]) -> QwenProcess {
 async fn ready(name: &str) -> QwenProcess {
     let p = start(name, &[]);
     p.initialize().await.unwrap();
-    p.new_session(&std::env::temp_dir()).await.unwrap();
+    p.new_session(&std::env::temp_dir(), None).await.unwrap();
     p
 }
 
@@ -80,7 +80,9 @@ fn outcome_of_permission_answer(received: &[Value]) -> Value {
 async fn simple_turn_streams_text_then_ends() {
     let p = start("acp-resume-load.jsonl", &[]);
     p.initialize().await.unwrap();
-    p.load_session("s", &std::env::temp_dir()).await.unwrap();
+    p.load_session("s", &std::env::temp_dir(), None)
+        .await
+        .unwrap();
     let items = rest(&mut p.prompt(say("hi"))).await;
     let text: String = items
         .iter()
@@ -195,7 +197,10 @@ async fn cancel_answers_an_open_approval_as_cancelled() {
 async fn load_session_returns_the_replayed_history() {
     let p = start("acp-resume-load.jsonl", &[]);
     p.initialize().await.unwrap();
-    let loaded = p.load_session("s", &std::env::temp_dir()).await.unwrap();
+    let loaded = p
+        .load_session("s", &std::env::temp_dir(), None)
+        .await
+        .unwrap();
     assert!(!loaded.models.available.is_empty());
     assert!(loaded.models.current.is_some());
     assert!(
@@ -223,7 +228,9 @@ async fn load_session_returns_the_replayed_history() {
 async fn set_model_sends_the_no_persist_flag() {
     let p = start("acp-resume-load.jsonl", &[]);
     p.initialize().await.unwrap();
-    p.load_session("s", &std::env::temp_dir()).await.unwrap();
+    p.load_session("s", &std::env::temp_dir(), None)
+        .await
+        .unwrap();
     p.set_model("qwen3.7-plus").await.unwrap();
     let seen = received(&p).await;
     let call = seen
@@ -261,4 +268,40 @@ async fn initialize_declares_no_capabilities_and_never_authenticates() {
         json!({"readTextFile": false, "writeTextFile": false})
     );
     assert!(seen.iter().all(|m| m["method"] != "authenticate"));
+}
+
+// Fails if the local MCP helper is not offered to the agent on a new or a resumed session.
+#[tokio::test]
+async fn offers_the_local_mcp_server_when_opening_and_resuming_a_session() {
+    let server = McpServer {
+        name: "hearth".into(),
+        command: "/app/hearth-desktop".into(),
+        args: vec!["--hearth-mcp".into()],
+    };
+    let expected = json!([{"name": "hearth", "command": "/app/hearth-desktop", "args": ["--hearth-mcp"], "env": []}]);
+    for resume in [false, true] {
+        let p = start(
+            if resume {
+                "acp-resume-load.jsonl"
+            } else {
+                "acp-initialize-new.jsonl"
+            },
+            &[],
+        );
+        p.initialize().await.unwrap();
+        let method = if resume {
+            p.load_session("s", &std::env::temp_dir(), Some(&server))
+                .await
+                .unwrap();
+            "session/load"
+        } else {
+            p.new_session(&std::env::temp_dir(), Some(&server))
+                .await
+                .unwrap();
+            "session/new"
+        };
+        let seen = received(&p).await;
+        let call = seen.iter().find(|m| m["method"] == method).unwrap();
+        assert_eq!(call["params"]["mcpServers"], expected);
+    }
 }

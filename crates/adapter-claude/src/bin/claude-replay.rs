@@ -16,6 +16,15 @@ fn main() {
     if let Ok(id) = env::var("REPLAY_RESUME") {
         assert!(args.windows(2).any(|pair| pair == ["--resume", &id]));
     }
+    if let Ok(expected) = env::var("REPLAY_MCP") {
+        let expected: Value = serde_json::from_str(&expected).unwrap();
+        let given = args
+            .windows(2)
+            .find(|pair| pair[0] == "--mcp-config")
+            .expect("--mcp-config missing");
+        assert_eq!(serde_json::from_str::<Value>(&given[1]).unwrap(), expected);
+        assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
+    }
     for (name, value) in [
         ("--input-format", "stream-json"),
         ("--output-format", "stream-json"),

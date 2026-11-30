@@ -4,7 +4,7 @@ use hearth_adapter_qwen::SpawnConfig;
 use hearth_engine::AgentStatus;
 use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{AgentLauncher, QwenAdapter};
-use hearth_engine::agents::{AgentAdapter, AgentFuture, OpenSession, Registration};
+use hearth_engine::agents::{AgentAdapter, AgentFuture, McpServerSpec, OpenSession, Registration};
 use hearth_engine::{Engine, EngineConfig, EventSink, ThreadEventPayload};
 use hearth_protocol::{AgentEvent, AgentId, ApprovalDecision, StopReason, ThreadId, UserInput};
 use std::os::unix::fs::PermissionsExt;
@@ -480,11 +480,14 @@ impl AgentAdapter for GatedClaude {
         cwd: &'a Path,
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         Box::pin(async move {
             self.entered.notify_one();
             self.release.notified().await;
-            self.adapter.open_session(cwd, resume_id, passthrough).await
+            self.adapter
+                .open_session(cwd, resume_id, passthrough, mcp)
+                .await
         })
     }
 }
@@ -2905,4 +2908,242 @@ async fn open_pr_without_gh_says_how_to_install() {
     });
     let error = s.engine.open_pr(&s.thread, "T", "B").unwrap_err();
     assert!(error.to_string().contains("Install GitHub CLI (gh)"));
+}
+
+/// Wraps the Qwen adapter and keeps the MCP helper command each session was offered.
+struct McpRecording {
+    inner: QwenAdapter,
+    offered: std::sync::Mutex<Vec<McpServerSpec>>,
+}
+
+impl AgentAdapter for McpRecording {
+    fn availability(&self) -> AgentFuture<'_, AgentStatus> {
+        self.inner.availability()
+    }
+
+    fn open_session<'a>(
+        &'a self,
+        cwd: &'a Path,
+        resume_id: Option<&'a str>,
+        passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
+    ) -> AgentFuture<'a, Result<OpenSession, String>> {
+        self.offered.lock().unwrap().extend(mcp.cloned());
+        self.inner.open_session(cwd, resume_id, passthrough, mcp)
+    }
+}
+
+/// An engine with the MCP helper enabled and a worktree thread with one running turn.
+async fn mcp_thread(
+    w: &World,
+) -> (
+    Engine,
+    Arc<McpRecording>,
+    ThreadId,
+    PathBuf,
+    mpsc::UnboundedReceiver<ThreadEventPayload>,
+) {
+    init_git(w);
+    let adapter = Arc::new(McpRecording {
+        inner: QwenAdapter(Arc::new(ReplayLauncher(fixture("acp-cancel.jsonl")))),
+        offered: Default::default(),
+    });
+    let (tx, rx) = mpsc::unbounded_channel();
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![Registration {
+                id: AgentId::QwenCode,
+                label: "Qwen Code",
+                adapter: adapter.clone(),
+            }],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    engine.set_mcp_helper(
+        "/opt/hearth/hearth-desktop".into(),
+        vec!["--hearth-mcp".into()],
+    );
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let thread = engine
+        .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
+        .await
+        .unwrap();
+    let checkout = PathBuf::from(
+        hearth_core::store::Store::open(&w.db)
+            .unwrap()
+            .get_thread(&thread.id)
+            .unwrap()
+            .cwd,
+    );
+    engine.send_message(&thread.id, say("count")).await.unwrap();
+    (engine, adapter, thread.id, checkout, rx)
+}
+
+/// Talks to the bridge the way the helper does: one JSON line out, one back.
+async fn ask_bridge(spec: &McpServerSpec, token: Option<&str>, tool: &str) -> serde_json::Value {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let value = |flag: &str| {
+        let at = spec.args.iter().position(|a| a == flag).unwrap();
+        spec.args[at + 1].clone()
+    };
+    let stream = tokio::net::UnixStream::connect(value("--socket"))
+        .await
+        .unwrap();
+    let (read, mut write) = stream.into_split();
+    let request = serde_json::json!({
+        "token": token.map_or(value("--token"), str::to_owned),
+        "tool": tool,
+        "arguments": {},
+    });
+    write
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(read).read_line(&mut line).await.unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+fn socket_of(spec: &McpServerSpec) -> PathBuf {
+    let at = spec.args.iter().position(|a| a == "--socket").unwrap();
+    PathBuf::from(&spec.args[at + 1])
+}
+
+// Fails if thread_info does not report the thread's worktree, branch and changed file,
+// or the call is missing from the transcript.
+#[tokio::test]
+async fn mcp_thread_info_reports_the_worktree_and_is_logged() {
+    let w = world();
+    let (engine, adapter, thread, checkout, _rx) = mcp_thread(&w).await;
+    std::fs::write(checkout.join("new"), "fresh\n").unwrap();
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    assert_eq!(spec.command, "/opt/hearth/hearth-desktop");
+    assert_eq!(spec.args[0], "--hearth-mcp");
+
+    let reply = ask_bridge(&spec, None, "thread_info").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let info = &reply["result"];
+    assert_eq!(info["worktree_path"], checkout.to_str().unwrap());
+    assert!(info["branch"].as_str().unwrap().starts_with("hearth/"));
+    let files = info["changed_files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f["path"] == "new"), "{info}");
+
+    let handoff = ask_bridge(&spec, None, "handoff").await;
+    assert_eq!(handoff["ok"], false);
+
+    let events = engine.load_thread(&thread).unwrap().turns[0].events.clone();
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolStart { tool, .. } => Some(tool.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["hearth.thread_info", "hearth.handoff"]);
+    assert!(matches!(
+        events.iter().find_map(|e| match e {
+            AgentEvent::ToolEnd { status, .. } => Some(*status),
+            _ => None,
+        }),
+        Some(hearth_protocol::ToolStatus::Completed)
+    ));
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+// Fails if a call with a wrong or empty token is answered, or is written to the transcript.
+#[tokio::test]
+async fn mcp_bridge_refuses_a_wrong_token() {
+    let w = world();
+    let (engine, adapter, thread, _, _rx) = mcp_thread(&w).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    for token in ["", "not-the-token"] {
+        let reply = ask_bridge(&spec, Some(token), "thread_info").await;
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok": false, "error": "Not authorized."})
+        );
+    }
+    let events = engine.load_thread(&thread).unwrap().turns[0].events.clone();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolStart { .. }))
+    );
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+// Fails if the socket is readable by others, or outlives the session (eviction or shutdown).
+#[tokio::test]
+async fn mcp_socket_is_private_and_removed_when_the_session_ends() {
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) = mcp_thread(&w).await;
+    let socket = socket_of(&adapter.offered.lock().unwrap()[0]);
+    assert!(socket.starts_with(w.db.parent().unwrap().canonicalize().unwrap()));
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+
+    engine.cancel_turn(&thread).await.unwrap();
+    until(&mut rx, is_end).await;
+    engine.archive_thread(&thread).await.unwrap();
+    assert!(
+        !socket.exists(),
+        "socket left after the session was evicted"
+    );
+
+    engine.restore_thread(&thread).unwrap();
+    engine.send_message(&thread, say("again")).await.unwrap();
+    let second = socket_of(adapter.offered.lock().unwrap().last().unwrap());
+    assert!(second.exists());
+    engine.shutdown().await;
+    assert!(!second.exists(), "socket left after the engine shut down");
+}
+
+// Fails if an agent's thread_info call cancels an open Changes review.
+#[tokio::test]
+async fn mcp_thread_info_leaves_an_open_changes_review_alone() {
+    let w = world();
+    let (engine, adapter, thread, checkout, _rx) = mcp_thread(&w).await;
+    std::fs::write(checkout.join("new"), "fresh\n").unwrap();
+    let review = engine
+        .worktree_diff_files(&thread, &engine.start_worktree_review(&thread))
+        .await
+        .unwrap()
+        .unwrap();
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let reply = ask_bridge(&spec, None, "thread_info").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let file = review.files.iter().find(|f| f.path == "new").unwrap();
+    assert!(
+        engine
+            .worktree_diff_file(&thread, &review.id, &file.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+// Fails if a bridge that cannot be set up is silent instead of shown in the transcript.
+#[tokio::test]
+async fn unavailable_mcp_bridge_is_reported_in_the_transcript() {
+    let w = world();
+    // A file where the socket folder should be.
+    std::fs::write(w.db.parent().unwrap().join("mcp"), "").unwrap();
+    let (engine, adapter, thread, _, mut rx) = mcp_thread(&w).await;
+    assert!(adapter.offered.lock().unwrap().is_empty());
+    let seen = until(&mut rx, |e| matches!(e, AgentEvent::Error { .. })).await;
+    let AgentEvent::Error { message } = &seen.last().unwrap().event else {
+        unreachable!()
+    };
+    assert!(
+        message.starts_with("Hearth's local tools are unavailable for this session: "),
+        "{message}"
+    );
+    assert!(!message.contains(w.db.parent().unwrap().to_str().unwrap()));
+    engine.cancel_turn(&thread).await.unwrap();
 }

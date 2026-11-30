@@ -30,12 +30,21 @@ const SUPPORTED_VERSIONS: &[&str] = &["2.1.328", "2.1.332"];
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 const TURN_BUFFER: usize = 1024;
 
+/// A local stdio MCP server to hand the agent for this session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct SpawnConfig {
     pub executable: PathBuf,
     pub cwd: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub resume: Option<String>,
+    pub mcp: Option<McpServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +302,15 @@ impl ClaudeProcess {
         ]);
         if let Some(id) = &config.resume {
             launch.arg("--resume").arg(id);
+        }
+        // Not `--strict-mcp-config`: the user's own MCP servers stay as they are.
+        if let Some(server) = &config.mcp {
+            launch.arg("--mcp-config").arg(
+                json!({"mcpServers": {server.name.as_str(): {
+                    "type": "stdio", "command": server.command, "args": server.args
+                }}})
+                .to_string(),
+            );
         }
         let mut child = launch.spawn().map_err(|_| Error::Launch)?;
         let writer = child.stdin.take().ok_or(Error::Launch)?;

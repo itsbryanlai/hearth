@@ -1,0 +1,20 @@
+[package]
+name = "hearth-mcp-local"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "hearth_mcp_local"
+
+[[bin]]
+name = "hearth-mcp"
+path = "src/bin/hearth-mcp.rs"
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "io-std", "net", "rt", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "net"] }
