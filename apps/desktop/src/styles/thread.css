@@ -1,0 +1,17 @@
+.thread-view { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
+.thread-header { flex: none; display: flex; gap: 12px; align-items: baseline; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.handoff-panel { flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.handoff-panel textarea { flex: 1 1 100%; min-height: 160px; font: inherit; }
+.thread-title { font-weight: 600; }
+.agent-label { color: var(--muted); }
+.reply-model { color: var(--muted); font-size: 0.8em; margin-top: 4px; }
+.model-picker { display: flex; align-items: baseline; gap: 8px; }
+.banner { background: var(--warn-soft); padding: 4px 14px; }
+.thread-content { display: flex; flex: 1 1 0; min-height: 0; min-width: 0; }
+.commit-review { position: absolute; z-index: 2; top: 48px; right: 14px; width: min(460px, calc(100% - 28px)); padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+.commit-review-actions { display: flex; align-items: center; gap: 8px; }
+.commit-review-actions strong { flex: 1; }
+.commit-review label { display: flex; flex-direction: column; gap: 4px; }
+.commit-review textarea { resize: vertical; min-height: 60px; }
+.staged-files { height: 160px; overflow-y: auto; }
+.staged-file { position: absolute; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

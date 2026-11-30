@@ -41,6 +41,8 @@ export type AppState = {
   modelPickers: Record<string, ModelPickerState>;
   archivePending: Record<string, boolean>;
   activeThreadId: string | null;
+  /** Asks the changes panel to show `path` as of a turn; `seq` rises on every call so a repeat still registers. */
+  changesRequest: { threadId: string; turnIndex: number; path: string; seq: number } | null;
   error: string | null;
   usageSummary: Ipc["usageSummary"];
   reviewTurns: Ipc["reviewTurns"];
@@ -51,6 +53,7 @@ export type AppState = {
   turnDiffFiles: Ipc["turnDiffFiles"];
   turnDiffFile: Ipc["turnDiffFile"];
   draftHandoff: Ipc["draftHandoff"];
+  openChangesAt(threadId: string, turnIndex: number, path: string): void;
   init(): Promise<void>;
   addProject(path: string): Promise<void>;
   worktreeInfo(projectId: string): Promise<{ isGit: boolean; base: string | null; reason: string | null }>;
@@ -216,6 +219,10 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       modelPickers: {},
       activeThreadId: null,
       error: null,
+      changesRequest: null,
+      openChangesAt(threadId, turnIndex, path) {
+        set((s) => ({ changesRequest: { threadId, turnIndex, path, seq: (s.changesRequest?.seq ?? 0) + 1 } }));
+      },
       flush,
       dispose() {
         unsubscribe?.();

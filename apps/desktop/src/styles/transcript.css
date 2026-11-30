@@ -1,0 +1,12 @@
+.transcript { flex: 1 1 0; min-height: 0; overflow-y: auto; position: relative; }
+.transcript-inner { position: relative; width: 100%; max-width: 860px; margin: 0 auto; }
+.row { position: absolute; top: 0; left: 0; width: 100%; padding: 3px 14px; }
+.block { white-space: pre-wrap; word-break: break-word; }
+.block.user { background: var(--surface); border-radius: 8px; padding: 6px 10px; }
+.block.reasoning, .block.tool, .block.file-edit, .block.command { color: var(--muted); }
+.reasoning-body { font-style: italic; padding: 2px 0 2px 16px; }
+.disclosure { background: none; border: none; padding: 0; color: inherit; text-align: left; }
+.status-failed .disclosure { color: var(--danger); }
+.block.error { color: var(--danger); }
+.block.approval { border: 1px solid var(--accent); border-radius: 8px; padding: 8px 10px; white-space: normal; }
+.approval-actions { display: flex; gap: 6px; margin-top: 8px; }
