@@ -183,7 +183,7 @@ test("model changes keep historical labels and accept only the acknowledged sele
   await send({ kind: "text.delta", text: "Live reply" }, 3, "observed-model");
   f.run();
   await act(async () => finishSend());
-  expect(screen.getByRole("button", { name: "Updated thread title" })).toBeDefined();
+  expect(screen.getByRole("button", { name: /^Updated thread title/ })).toBeDefined();
   expect(screen.getByText(/claude-code · observed-model/)).toBeDefined();
   expect(screen.getByText("Reply model: observed-model")).toBeDefined();
 });
@@ -287,7 +287,7 @@ test("the mock backend drives a thread from send to the end of the turn", async 
   const ipc = createMockIpc({ schedule: (s) => void steps.push(s) });
   const store = createAppStore(ipc, { raf: f.raf });
   render(<App store={store} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Fix flaky auth test" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Fix flaky auth test/ }));
   await screen.findByText(/timing race in the session refresh/);
 
   const box = screen.getByLabelText("Message");
@@ -338,14 +338,14 @@ test.each([
     ipc.createThread.mockResolvedValue({ ...THREAD, agent: expected });
     const store = createAppStore(ipc);
     render(<App store={store} />);
-    const button = await screen.findByRole("button", { name: "+ Thread" });
+    const button = await screen.findByRole("button", { name: "New thread" });
     await vi.waitFor(() => expect(button).not.toHaveProperty("disabled", true));
     fireEvent.click(button);
-    const selector = screen.getByRole("combobox", { name: "Agent" });
+    const selector = await screen.findByRole("radiogroup", { name: "Agent" });
     if (status.kind === "ready") {
-      fireEvent.change(selector, { target: { value: CLAUDE.id } });
+      fireEvent.click(within(selector).getByRole("radio", { name: /Claude Code/ }));
     } else {
-      expect(within(selector).getByRole("option", { name: /Claude Code.*unsupported version 1.0.0/ }))
+      expect(within(selector).getByRole("radio", { name: /Claude Code.*unsupported version 1.0.0/ }))
         .toHaveProperty("disabled", true);
     }
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Create thread" })).not.toHaveProperty("disabled", true));
@@ -363,13 +363,13 @@ test.each([
   ipc.worktreeInfo.mockResolvedValue({ isGit: true, base: "main", reason: null });
   ipc.createThread.mockResolvedValue(THREAD);
   render(<App store={createAppStore(ipc)} />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Thread" }));
-  const directory = await screen.findByRole("combobox", { name: "Working directory" });
-  expect(directory).toHaveProperty("value", "worktree");
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
+  const directory = await screen.findByRole("radiogroup", { name: "Working directory" });
+  expect(within(directory).getByRole("radio", { name: /New worktree/ }).getAttribute("aria-checked")).toBe("true");
   fireEvent.change(screen.getByRole("textbox", { name: "Base" }), { target: { value: "topic" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Worktree parent" }), { target: { value: "/tmp/trees" } });
   if (mode === "repo") {
-    fireEvent.change(directory, { target: { value: "repo" } });
+    fireEvent.click(within(directory).getByRole("radio", { name: /Work in repo/ }));
     expect(screen.queryByRole("textbox", { name: "Worktree parent" })).toBeNull();
   }
   fireEvent.click(screen.getByRole("button", { name: "Create thread" }));
@@ -384,7 +384,7 @@ test("worktree creation retains inputs after failure and closes after retry", as
   ipc.createThread.mockImplementationOnce(() => new Promise((_, reject) => { rejectCreation = reject; }));
   ipc.createThread.mockResolvedValueOnce(THREAD);
   render(<App store={createAppStore(ipc)} />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Thread" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
   const base = await screen.findByRole("textbox", { name: "Base" });
   const parent = screen.getByRole("textbox", { name: "Worktree parent" });
   fireEvent.change(base, { target: { value: "topic" } });
@@ -444,9 +444,9 @@ test("an event for an unlisted sub-thread lists it under its parent without drop
   await sendFor("kid", { kind: "text.delta", text: "hi" });
   f.run();
   const row = await screen.findByRole("button", { name: /Hand-off: write docs/ });
-  expect(row.textContent?.startsWith("↳ ")).toBe(true);
-  const names = screen.getAllByRole("button", { name: /Thread one|Unrelated|Hand-off/ }).map((b) => b.textContent);
-  expect(names.map((n) => n?.replace(/^↳ /, "").split(" · ")[0])).toEqual(["Thread one", "Hand-off: write docs", "Unrelated"]);
+  expect(row.classList.contains("child")).toBe(true);
+  const names = screen.getAllByRole("button", { name: /Thread one|Unrelated|Hand-off/ }).map((b) => b.querySelector(".t-title")?.textContent);
+  expect(names).toEqual(["Thread one", "Hand-off: write docs", "Unrelated"]);
 });
 
 // Fails if every frame refetches the thread lists although all events are for listed threads.
@@ -563,13 +563,13 @@ test("archive hides a thread while keeping its history available for restore", a
   const ipc = createMockIpc();
   const store = createAppStore(ipc);
   render(<App store={store} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Fix flaky auth test" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Fix flaky auth test/ }));
   await screen.findByText("It is a timing race in the session refresh.");
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
   await vi.waitFor(() => expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(true));
-  expect(screen.queryByRole("button", { name: "Fix flaky auth test (archived)" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Fix flaky auth test/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Show archived" }));
-  expect(screen.getByRole("button", { name: "Fix flaky auth test (archived)" })).toBeTruthy();
+  expect(within(screen.getByRole("button", { name: /Fix flaky auth test/ })).getByText("archived")).toBeTruthy();
   expect(screen.getByText("It is a timing race in the session refresh.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Restore" }));
   await vi.waitFor(() => expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(false));
@@ -600,7 +600,7 @@ test("pending archive blocks sending and survives a late thread load", async () 
   ipc.archiveThread.mockImplementation(() => new Promise((resolve) => { finishArchive = resolve; }));
   const store = createAppStore(ipc);
   render(<App store={store} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thread one" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Thread one/ }));
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
   expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(true);
   await act(async () => { await store.getState().send("must not appear"); });
@@ -649,10 +649,10 @@ test("usage panel lists the backend rows and refreshes on every open", async () 
   ]);
   render(<App store={createAppStore(ipc, { raf: frames().raf })} />);
   fireEvent.click(await screen.findByRole("button", { name: "Usage" }));
-  const row = (await screen.findByText("opus")).closest("tr")!;
-  expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual(["claude-code", "opus", "3", "1200", "340", "50", "7"]);
+  const row = (await screen.findByText(/Claude Code · opus/)).closest("tr")!;
+  expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Claude Code · opus", "3", "1.2k", "340", "50", "7"]);
   expect(screen.getByText("Computed from this Mac's Hearth data. Never sent anywhere.")).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Usage" }));
   await vi.waitFor(() => expect(ipc.usageSummary).toHaveBeenCalledTimes(2));
 });
@@ -712,7 +712,7 @@ test("switching threads clears the review and empty stage cannot be committed", 
   await openThread(ipc);
   fireEvent.click(screen.getByRole("button", { name: "Commit" }));
   await screen.findByText("Branch: first");
-  fireEvent.click(screen.getByRole("button", { name: "Thread two" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Thread two/ }));
   fireEvent.click(screen.getByRole("button", { name: "Commit" }));
   await screen.findByText("No staged files.");
   expect((screen.getByRole("button", { name: "Commit staged files" }) as HTMLButtonElement).disabled).toBe(true);
