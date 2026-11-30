@@ -13,6 +13,6 @@ mod client;
 mod mapping;
 
 pub use client::{
-    AdapterError, AdapterItem, AdapterStream, AgentInfo, LoadedSession, QwenProcess, SessionModels,
-    SpawnConfig,
+    AdapterError, AdapterItem, AdapterStream, AgentInfo, LoadedSession, McpServer, QwenProcess,
+    SessionModels, SpawnConfig,
 };

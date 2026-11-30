@@ -23,6 +23,8 @@ pub struct ThreadSummary {
     pub model: String,
     pub branch: Option<String>,
     pub archived: bool,
+    /// The thread whose hand-off created this one.
+    pub parent_thread_id: Option<ThreadId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -28,6 +28,9 @@ use tokio::time::Instant;
 const FLUSH_EVERY: Duration = Duration::from_millis(16);
 const NEW_THREAD_TITLE: &str = "New thread";
 
+#[cfg(unix)]
+mod bridge;
+
 type OpenUrl = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// How Push and Open PR reach the outside: the `gh` program (a dev override for
@@ -74,6 +77,8 @@ struct Inner {
     guard: Mutex<FsGuard>,
     home: PathBuf,
     ship: Mutex<ShipConfig>,
+    /// The program and leading arguments of the local MCP helper, if enabled.
+    mcp_helper: Mutex<Option<(PathBuf, Vec<String>)>>,
     snapshot_parent: Option<PathBuf>,
     #[cfg(unix)]
     reviews: Mutex<HashMap<ThreadId, LiveReviewState>>,
@@ -84,6 +89,9 @@ struct Inner {
     /// Next `seq` to hand out, per thread.
     seqs: Mutex<HashMap<ThreadId, u64>>,
     cancel_grace_ms: AtomicU64,
+    /// Hand-off approvals the engine itself asks for, keyed by approval id.
+    #[cfg(unix)]
+    handoffs: Mutex<bridge::Handoffs>,
 }
 
 #[cfg(unix)]
@@ -94,6 +102,15 @@ struct LiveReviewEntry {
     common: PathBuf,
     review: Arc<hearth_core::snapshot::LiveReview>,
 }
+
+#[cfg(unix)]
+type CapturedWorktree = (
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    hearth_core::snapshot::LiveReview,
+    Vec<hearth_core::snapshot::DiffFile>,
+);
 
 #[cfg(unix)]
 enum LiveReviewState {
@@ -148,6 +165,12 @@ struct Live {
     remembers_approvals: bool,
     starting: tokio::sync::Mutex<()>,
     pending: Mutex<HashMap<ApprovalId, (ApprovalRequest, TurnId)>>,
+    /// Closed and removed with the session.
+    #[cfg(unix)]
+    bridge: Mutex<Option<bridge::Bridge>>,
+    /// Why the bridge is missing; shown once, in the session's first turn.
+    #[cfg(unix)]
+    bridge_error: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -182,6 +205,39 @@ struct RunningTurn {
     submitted: AtomicBool,
     force_end: tokio::sync::Notify,
     finished: tokio::sync::Notify,
+    /// Wakes the hand-off calls that wait on this turn when it is cancelled.
+    cancelled: tokio::sync::Notify,
+    /// Set, then `ended` wakes everyone, when the turn has ended.
+    done: AtomicBool,
+    ended: tokio::sync::Notify,
+}
+
+impl RunningTurn {
+    /// Resolves once the turn has ended; any number of callers may wait.
+    async fn wait_ended(&self) {
+        loop {
+            let notified = self.ended.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.done.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Resolves once the turn's cancel was requested.
+    async fn wait_cancelled(&self) {
+        loop {
+            let notified = self.cancelled.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.cancel_requested.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 enum TurnStart {
@@ -208,6 +264,7 @@ fn thread_summary(store: &Store, t: &store::Thread) -> Result<ThreadSummary, Eng
         model: session.map(|s| s.model).unwrap_or_default(),
         branch: t.branch.clone(),
         archived: t.status == ThreadStatus::Archived,
+        parent_thread_id: t.parent_thread_id.clone().map(ThreadId),
     })
 }
 
@@ -252,7 +309,14 @@ impl Engine {
                 let _ = hearth_core::snapshot::recover_live_reviews(&guard, &parent);
             });
         }
+        // Sockets of an earlier run (it was killed) belong to no session.
+        #[cfg(unix)]
+        if let Some(parent) = &snapshot_parent {
+            bridge::remove_stale_sockets(parent, &config.home);
+        }
         let mut roots = config.roots;
+        #[cfg(unix)]
+        roots.extend(bridge::fallback_guard_root());
         for project in store.list_projects()? {
             let project_path = PathBuf::from(&project.path);
             for thread in store.list_threads(&project.id)? {
@@ -276,6 +340,7 @@ impl Engine {
                 guard: Mutex::new(FsGuard::new(roots, config.home.clone())),
                 home: config.home,
                 ship: Mutex::new(ShipConfig::default()),
+                mcp_helper: Mutex::new(None),
                 snapshot_parent,
                 #[cfg(unix)]
                 reviews: Default::default(),
@@ -285,6 +350,8 @@ impl Engine {
                 work: Default::default(),
                 seqs: Default::default(),
                 cancel_grace_ms: AtomicU64::new(CANCEL_GRACE.as_millis() as u64),
+                #[cfg(unix)]
+                handoffs: Default::default(),
             }),
         })
     }
@@ -479,6 +546,23 @@ impl Engine {
         *lock(&self.inner.ship) = config;
     }
 
+    /// Ends every live agent session; their MCP sockets are closed and removed.
+    pub async fn shutdown(&self) {
+        let sessions = std::mem::take(&mut *self.inner.sessions.lock().await);
+        // A running turn may still hold its session: close the socket now.
+        #[cfg(unix)]
+        for live in sessions.values() {
+            drop(lock(&live.bridge).take());
+        }
+        drop(sessions);
+    }
+
+    /// Offers agents the local MCP helper (`program` with `base_args`, then
+    /// `--socket` and `--token`) for each live session. Off until set.
+    pub fn set_mcp_helper(&self, program: PathBuf, base_args: Vec<String>) {
+        *lock(&self.inner.mcp_helper) = Some((program, base_args));
+    }
+
     /// The hook-changed commit and its files, to look at before pushing.
     pub fn pending_push_review(
         &self,
@@ -645,6 +729,7 @@ impl Engine {
                         worktree_parent: worktree.as_ref().and(parent.as_deref()),
                         branch: worktree.as_ref().map(|w| w.branch.as_str()),
                         base_ref: worktree.as_ref().map(|w| w.base.as_str()),
+                        parent_thread_id: None,
                     },
                     &agent,
                 )
@@ -657,6 +742,7 @@ impl Engine {
                     model: String::new(),
                     branch: thread.branch,
                     archived: false,
+                    parent_thread_id: None,
                 })
         };
         match result {
@@ -756,6 +842,40 @@ impl Engine {
             thread,
             id: id.clone(),
         };
+        let captured = self.capture_worktree(thread).await;
+        let mut reviews = lock(&self.inner.reviews);
+        if !matches!(reviews.get(thread), Some(LiveReviewState::Capturing(pending)) if pending == &id)
+        {
+            drop(reviews);
+            if let Ok(Some((_, _, _, review, _))) = captured {
+                tokio::task::spawn_blocking(move || drop(review));
+            }
+            return Ok(None);
+        }
+        let Some((root, gitdir, common, review, files)) = captured? else {
+            reviews.remove(thread);
+            return Ok(None);
+        };
+        reviews.insert(
+            thread.clone(),
+            LiveReviewState::Ready(LiveReviewEntry {
+                id: id.clone(),
+                root,
+                gitdir,
+                common,
+                review: Arc::new(review),
+            }),
+        );
+        Ok(Some(WorktreeReview { id, files }))
+    }
+
+    /// One guarded capture of a worktree against its saved base. It touches no
+    /// review state, so callers that are not the Changes panel can use it.
+    #[cfg(unix)]
+    async fn capture_worktree(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Option<CapturedWorktree>, EngineError> {
         let (saved, project) = {
             let store = lock(&self.inner.store);
             let saved = store.get_thread(thread)?;
@@ -787,7 +907,7 @@ impl Engine {
         }
         let home = self.inner.home.clone();
         let project = PathBuf::from(project.path);
-        let captured = tokio::task::spawn_blocking(move || -> Option<_> {
+        tokio::task::spawn_blocking(move || -> Option<_> {
             let owner = FsGuard::new([project.clone()], home.clone());
             let guard = FsGuard::new([project.clone(), root.clone(), parent.clone()], home);
             let (_, common) = owner.git_metadata_dirs(&project, &owner).ok()??;
@@ -808,33 +928,8 @@ impl Engine {
             let files = review.files().ok()?;
             Some((root, gitdir, common, review, files))
         })
-        .await;
-        let mut reviews = lock(&self.inner.reviews);
-        if !matches!(reviews.get(thread), Some(LiveReviewState::Capturing(pending)) if pending == &id)
-        {
-            drop(reviews);
-            if let Ok(Some((_, _, _, review, _))) = captured {
-                tokio::task::spawn_blocking(move || drop(review));
-            }
-            return Ok(None);
-        }
-        let Some((root, gitdir, common, review, files)) =
-            captured.map_err(|e| EngineError(e.to_string()))?
-        else {
-            reviews.remove(thread);
-            return Ok(None);
-        };
-        reviews.insert(
-            thread.clone(),
-            LiveReviewState::Ready(LiveReviewEntry {
-                id: id.clone(),
-                root,
-                gitdir,
-                common,
-                review: Arc::new(review),
-            }),
-        );
-        Ok(Some(WorktreeReview { id, files }))
+        .await
+        .map_err(|e| EngineError(e.to_string()))
     }
 
     /// Reads a file from the exact captured review; a refresh invalidates its ID.
@@ -1216,9 +1311,10 @@ impl Engine {
         thread: &store::Thread,
     ) -> Option<Vec<hearth_core::snapshot::DiffFile>> {
         thread.base_ref.as_ref()?;
-        let id = self.start_worktree_review(&thread.id);
-        let review = self.worktree_diff_files(&thread.id, &id).await.ok()??;
-        Some(review.files)
+        // Not the Changes panel's review: its state stays as it is.
+        let (_, _, _, review, files) = self.capture_worktree(&thread.id).await.ok()??;
+        tokio::task::spawn_blocking(move || drop(review));
+        Some(files)
     }
 
     #[cfg(not(unix))]
@@ -1539,6 +1635,17 @@ impl Engine {
         thread: &ThreadId,
         input: UserInput,
     ) -> Result<ThreadSummary, EngineError> {
+        self.send_tracked(thread, input)
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    /// `send_message`, also handing back the turn so a caller can wait for its end.
+    async fn send_tracked(
+        &self,
+        thread: &ThreadId,
+        input: UserInput,
+    ) -> Result<(ThreadSummary, Arc<RunningTurn>), EngineError> {
         let running = Arc::new(RunningTurn::default());
         {
             let store = lock(&self.inner.store);
@@ -1557,11 +1664,11 @@ impl Engine {
                 Entry::Vacant(entry) => entry.insert(ThreadWork::Turn(running.clone())),
             };
         }
-        let started = self.start_turn(thread, input, running).await;
+        let started = self.start_turn(thread, input, running.clone()).await;
         if started.is_err() {
             lock(&self.inner.work).remove(thread);
         }
-        started
+        started.map(|summary| (summary, running))
     }
 
     async fn start_turn(
@@ -1593,6 +1700,10 @@ impl Engine {
                 store.start_turn(thread_id, &session_id, TurnRole::User, before.as_deref())?;
             store.set_turn_input(&user.id, &input)?;
             let turn = store.start_turn(thread_id, &session_id, TurnRole::Assistant, None)?;
+            #[cfg(unix)]
+            if let Some(bridge) = lock(&live.bridge).as_ref() {
+                bridge.set_turn(&turn.id);
+            }
             if thread.title == NEW_THREAD_TITLE {
                 let UserInput::Text { text } = &input;
                 let title: String = text.lines().next().unwrap_or("").chars().take(60).collect();
@@ -1604,6 +1715,10 @@ impl Engine {
             let thread = store.get_thread(thread_id)?;
             (turn, thread_summary(&store, &thread)?)
         };
+        #[cfg(unix)]
+        if let Some(reason) = lock(&live.bridge_error).take() {
+            bridge::report_unavailable(&self.inner, thread_id, &turn.id, &reason);
+        }
         let start = if running.cancel_requested.load(Ordering::Acquire) {
             TurnStart::Cancelled
         } else {
@@ -1640,12 +1755,23 @@ impl Engine {
             .map_err(|d| EngineError(d.to_string()))?;
         let registered = self.registration(&session.agent)?;
         let passthrough = self.passthrough_names(registered.adapter.passthrough())?;
+        // Bound before the agent starts; dropped (and removed) if the open fails.
+        #[cfg(unix)]
+        let (bridge, bridge_error) = match bridge::Bridge::open(&self.inner, &thread.id) {
+            Ok(bridge) => (bridge, None),
+            Err(reason) => (None, Some(reason)),
+        };
+        #[cfg(unix)]
+        let mcp = bridge.as_ref().map(|b| &b.spec);
+        #[cfg(not(unix))]
+        let mcp = None;
         let opened = tokio::time::timeout(
             Duration::from_secs(30),
             registered.adapter.open_session(
                 &cwd,
                 session.external_session_id.as_deref(),
                 &passthrough,
+                mcp,
             ),
         )
         .await
@@ -1663,6 +1789,10 @@ impl Engine {
             remembers_approvals: registered.adapter.remembers_approvals(),
             starting: Default::default(),
             pending: Default::default(),
+            #[cfg(unix)]
+            bridge: Mutex::new(bridge),
+            #[cfg(unix)]
+            bridge_error: Mutex::new(bridge_error),
         });
         self.inner
             .sessions
@@ -1701,6 +1831,10 @@ impl Engine {
         approval: &ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<(), EngineError> {
+        #[cfg(unix)]
+        if let Some(handled) = self.answer_handoff(thread, approval, decision) {
+            return handled;
+        }
         let live = self.running_session(thread).await?;
         if decision == ApprovalDecision::AllowForThread && !live.remembers_approvals {
             return Err("This approval can only be allowed once.".into());
@@ -1731,6 +1865,8 @@ impl Engine {
         if running.cancel_requested.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
+        // Hand-offs this turn is waiting on (approval or sub-thread) stop now.
+        running.cancelled.notify_waiters();
         let Ok(live) = self.running_session(thread).await else {
             return Ok(());
         };
@@ -2083,9 +2219,26 @@ async fn flush(
 ) {
     let mut events = coalesce(items);
     let mut auto_answered = Vec::new();
+    // This session's own, per-session name for Hearth's MCP server (none without a bridge).
+    #[cfg(unix)]
+    let own_server = lock(&live.bridge).as_ref().map(|b| b.spec.name.clone());
+    #[cfg(not(unix))]
+    let own_server: Option<String> = None;
     for e in &mut events {
         if let AgentEvent::ApprovalRequest { request } = &mut e.event {
-            if live.remembers_approvals && rule_matches(&lock(&inner.store), thread, request) {
+            // The agent's own prompt for Hearth's tools is answered here (and
+            // shown as such): Hearth asks the user itself, once, when needed.
+            if own_server
+                .as_deref()
+                .is_some_and(|server| live.process.is_own_mcp_request(request, server))
+            {
+                auto_answered.push(request.clone());
+                request.title = format!(
+                    "{} (allowed automatically: Hearth's own tool)",
+                    request.title
+                );
+            } else if live.remembers_approvals && rule_matches(&lock(&inner.store), thread, request)
+            {
                 auto_answered.push(request.clone());
                 request.title = format!("{} (allowed for this thread)", request.title);
             } else {
@@ -2154,6 +2307,8 @@ async fn flush(
         // Before the last emit: a client that sends again on `turn.end` must be let in.
         if let Some(ThreadWork::Turn(running)) = lock(&inner.work).remove(thread) {
             running.finished.notify_one();
+            running.done.store(true, Ordering::Release);
+            running.ended.notify_waiters();
         }
     }
     for p in payloads {

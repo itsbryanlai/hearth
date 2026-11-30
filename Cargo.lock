@@ -1312,6 +1312,7 @@ version = "0.1.0"
 dependencies = [
  "hearth-core",
  "hearth-engine",
+ "hearth-mcp-local",
  "hearth-protocol",
  "tauri",
  "tauri-build",
@@ -1326,6 +1327,16 @@ dependencies = [
  "hearth-core",
  "hearth-protocol",
  "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "hearth-mcp-local"
+version = "0.1.0"
+dependencies = [
  "serde_json",
  "tempfile",
  "tokio",

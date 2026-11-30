@@ -50,6 +50,17 @@ pub struct OpenSession {
     pub model: Option<String>,
 }
 
+/// The tools of Hearth's own MCP server; an agent auto-allows exactly these.
+pub const HEARTH_MCP_TOOLS: [&str; 2] = ["handoff", "thread_info"];
+
+/// A local stdio MCP server the agent is told about for one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerSpec {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
 pub trait AgentAdapter: Send + Sync {
     fn availability(&self) -> AgentFuture<'_, AgentStatus>;
 
@@ -66,6 +77,7 @@ pub trait AgentAdapter: Send + Sync {
         cwd: &'a Path,
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
     ) -> AgentFuture<'a, Result<OpenSession, String>>;
 }
 
@@ -88,6 +100,15 @@ pub trait AgentSession: Send + Sync {
     }
 
     fn turn_completed(&self);
+
+    /// Whether this permission request is the agent asking to call a tool of
+    /// Hearth's own MCP server (`server`, one of `HEARTH_MCP_TOOLS`), in the agent's own naming. Hearth
+    /// answers those itself, so the user sees only Hearth's single prompt. An
+    /// agent that cannot tell reliably says no and keeps its own prompt.
+    fn is_own_mcp_request(&self, _request: &ApprovalRequest, _server: &str) -> bool {
+        false
+    }
+
     fn answer_approval<'a>(
         &'a self,
         request: &'a ApprovalRequest,
