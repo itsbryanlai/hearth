@@ -214,6 +214,15 @@ impl AgentSession for ClaudeSession {
 
     fn turn_completed(&self) {}
 
+    /// Claude Code names an MCP tool `mcp__<server>__<tool>`.
+    fn is_own_mcp_request(&self, request: &ApprovalRequest, server: &str) -> bool {
+        request
+            .tool
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.strip_prefix(server))
+            .is_some_and(|rest| rest.starts_with("__"))
+    }
+
     fn answer_approval<'a>(
         &'a self,
         request: &'a ApprovalRequest,

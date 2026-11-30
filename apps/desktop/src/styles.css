@@ -59,6 +59,7 @@ pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; background
 .new-thread-agent select { width: 100%; min-width: 0; }
 .project ul { list-style: none; margin: 0; padding: 0; }
 .thread { display: block; width: 100%; text-align: left; background: none; border-color: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.child-thread { margin-left: 14px; }
 .thread.active { background: var(--bg); border-color: var(--border); }
 .add-project { display: flex; gap: 4px; margin-top: 8px; }
 .add-project input { flex: 1; min-width: 0; padding: 3px 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }

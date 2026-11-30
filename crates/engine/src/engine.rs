@@ -89,6 +89,9 @@ struct Inner {
     /// Next `seq` to hand out, per thread.
     seqs: Mutex<HashMap<ThreadId, u64>>,
     cancel_grace_ms: AtomicU64,
+    /// Hand-off approvals the engine itself asks for, keyed by approval id.
+    #[cfg(unix)]
+    handoffs: Mutex<HashMap<ApprovalId, bridge::PendingHandoff>>,
 }
 
 #[cfg(unix)]
@@ -202,6 +205,39 @@ struct RunningTurn {
     submitted: AtomicBool,
     force_end: tokio::sync::Notify,
     finished: tokio::sync::Notify,
+    /// Wakes the hand-off calls that wait on this turn when it is cancelled.
+    cancelled: tokio::sync::Notify,
+    /// Set, then `ended` wakes everyone, when the turn has ended.
+    done: AtomicBool,
+    ended: tokio::sync::Notify,
+}
+
+impl RunningTurn {
+    /// Resolves once the turn has ended; any number of callers may wait.
+    async fn wait_ended(&self) {
+        loop {
+            let notified = self.ended.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.done.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Resolves once the turn's cancel was requested.
+    async fn wait_cancelled(&self) {
+        loop {
+            let notified = self.cancelled.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.cancel_requested.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 enum TurnStart {
@@ -228,6 +264,7 @@ fn thread_summary(store: &Store, t: &store::Thread) -> Result<ThreadSummary, Eng
         model: session.map(|s| s.model).unwrap_or_default(),
         branch: t.branch.clone(),
         archived: t.status == ThreadStatus::Archived,
+        parent_thread_id: t.parent_thread_id.clone().map(ThreadId),
     })
 }
 
@@ -311,6 +348,8 @@ impl Engine {
                 work: Default::default(),
                 seqs: Default::default(),
                 cancel_grace_ms: AtomicU64::new(CANCEL_GRACE.as_millis() as u64),
+                #[cfg(unix)]
+                handoffs: Default::default(),
             }),
         })
     }
@@ -688,6 +727,7 @@ impl Engine {
                         worktree_parent: worktree.as_ref().and(parent.as_deref()),
                         branch: worktree.as_ref().map(|w| w.branch.as_str()),
                         base_ref: worktree.as_ref().map(|w| w.base.as_str()),
+                        parent_thread_id: None,
                     },
                     &agent,
                 )
@@ -700,6 +740,7 @@ impl Engine {
                     model: String::new(),
                     branch: thread.branch,
                     archived: false,
+                    parent_thread_id: None,
                 })
         };
         match result {
@@ -1592,6 +1633,17 @@ impl Engine {
         thread: &ThreadId,
         input: UserInput,
     ) -> Result<ThreadSummary, EngineError> {
+        self.send_tracked(thread, input)
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    /// `send_message`, also handing back the turn so a caller can wait for its end.
+    async fn send_tracked(
+        &self,
+        thread: &ThreadId,
+        input: UserInput,
+    ) -> Result<(ThreadSummary, Arc<RunningTurn>), EngineError> {
         let running = Arc::new(RunningTurn::default());
         {
             let store = lock(&self.inner.store);
@@ -1610,11 +1662,11 @@ impl Engine {
                 Entry::Vacant(entry) => entry.insert(ThreadWork::Turn(running.clone())),
             };
         }
-        let started = self.start_turn(thread, input, running).await;
+        let started = self.start_turn(thread, input, running.clone()).await;
         if started.is_err() {
             lock(&self.inner.work).remove(thread);
         }
-        started
+        started.map(|summary| (summary, running))
     }
 
     async fn start_turn(
@@ -1777,6 +1829,10 @@ impl Engine {
         approval: &ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<(), EngineError> {
+        #[cfg(unix)]
+        if let Some(handled) = self.answer_handoff(thread, approval, decision) {
+            return handled;
+        }
         let live = self.running_session(thread).await?;
         if decision == ApprovalDecision::AllowForThread && !live.remembers_approvals {
             return Err("This approval can only be allowed once.".into());
@@ -1807,6 +1863,8 @@ impl Engine {
         if running.cancel_requested.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
+        // Hand-offs this turn is waiting on (approval or sub-thread) stop now.
+        running.cancelled.notify_waiters();
         let Ok(live) = self.running_session(thread).await else {
             return Ok(());
         };
@@ -2159,6 +2217,19 @@ async fn flush(
 ) {
     let mut events = coalesce(items);
     let mut auto_answered = Vec::new();
+    // The agent's own prompt for Hearth's tools is answered here: Hearth asks
+    // the user itself, once, when the call needs it.
+    events.retain(|e| match &e.event {
+        AgentEvent::ApprovalRequest { request }
+            if live
+                .process
+                .is_own_mcp_request(request, crate::agents::HEARTH_MCP_SERVER) =>
+        {
+            auto_answered.push(request.clone());
+            false
+        }
+        _ => true,
+    });
     for e in &mut events {
         if let AgentEvent::ApprovalRequest { request } = &mut e.event {
             if live.remembers_approvals && rule_matches(&lock(&inner.store), thread, request) {
@@ -2230,6 +2301,8 @@ async fn flush(
         // Before the last emit: a client that sends again on `turn.end` must be let in.
         if let Some(ThreadWork::Turn(running)) = lock(&inner.work).remove(thread) {
             running.finished.notify_one();
+            running.done.store(true, Ordering::Release);
+            running.ended.notify_waiters();
         }
     }
     for p in payloads {

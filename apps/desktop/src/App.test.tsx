@@ -417,6 +417,20 @@ test("an unscoped approval only offers one-shot choices", async () => {
   expect(screen.queryByRole("button", { name: "Allow for this thread" })).toBeNull();
 });
 
+// Fails if a hand-off approval offers "Allow for this thread" (Hearth asks each time) or does not answer the backend.
+test("a hand-off approval offers only Allow once and Deny and answers the backend", async () => {
+  const { ipc, send } = fakeIpc();
+  const { f } = await openThread(ipc);
+  await send({
+    kind: "approval.request",
+    request: { id: "h1", tool: "hearth.handoff", title: "Hand off to Claude Code", detail: "Write the tests", options: [] },
+  });
+  f.run();
+  expect(screen.queryByRole("button", { name: "Allow for this thread" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Allow once" }));
+  expect(ipc.answerApproval).toHaveBeenCalledExactlyOnceWith("th", "h1", "allowOnce");
+});
+
 // Fails if the latest turn or selected file cannot be reviewed and closing loses the composer.
 test("opens changes and selects a historical turn and file", async () => {
   const { ipc } = fakeIpc();

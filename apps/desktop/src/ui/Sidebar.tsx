@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentStatus, UsageRow } from "../ipc/contract";
+import type { AgentStatus, ThreadSummary, UsageRow } from "../ipc/contract";
 import { useApp } from "../state/context";
 
 function availability(status: AgentStatus): string {
@@ -40,6 +40,15 @@ function UsagePanel({ onClose }: { onClose: () => void }) {
       <button type="button" className="quiet" onClick={onClose}>Close usage</button>
     </section>
   );
+}
+
+/** Each hand-off sub-thread goes right after its parent; others keep their order. */
+function underParents(list: ThreadSummary[]): ThreadSummary[] {
+  const ids = new Set(list.map((t) => t.id));
+  const isChild = (t: ThreadSummary) => !!t.parentThreadId && ids.has(t.parentThreadId);
+  return list
+    .filter((t) => !isChild(t))
+    .flatMap((t) => [t, ...list.filter((c) => isChild(c) && c.parentThreadId === t.id)]);
 }
 
 export function Sidebar() {
@@ -145,15 +154,15 @@ export function Sidebar() {
             </form>
           ) : null}
           <ul>
-            {(threads[p.id] ?? []).filter((t) => showArchived || !t.archived).map((t) => (
-              <li key={t.id}>
+            {underParents((threads[p.id] ?? []).filter((t) => showArchived || !t.archived)).map((t) => (
+              <li key={t.id} className={t.parentThreadId ? "child-thread" : undefined}>
                 <button
                   type="button"
                   className={t.id === active ? "thread active" : "thread"}
                   aria-current={t.id === active}
                   onClick={() => void select(t.id)}
                 >
-                  {t.title}{t.archived ? " (archived)" : ""}{t.branch ? ` · ${t.branch}` : null}
+                  {t.parentThreadId ? "↳ " : ""}{t.title}{t.archived ? " (archived)" : ""}{t.branch ? ` · ${t.branch}` : null}
                 </button>
               </li>
             ))}

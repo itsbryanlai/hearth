@@ -37,6 +37,8 @@ function ApprovalCard({
   onAnswer: (approvalId: string, decision: ApprovalDecision) => void;
 }) {
   const { request, answer } = block;
+  // A hand-off is asked each time: Hearth keeps no rule for it.
+  const mayRemember = remembersApprovals && request.tool !== "hearth.handoff";
   const choices: [string, ApprovalDecision][] = [
     ["Allow once", "allowOnce"],
     ["Allow for this thread", "allowForThread"],
@@ -50,7 +52,7 @@ function ApprovalCard({
       <pre className="mono">{request.detail}</pre>
       {answer === undefined ? (
         <div className="approval-actions">
-          {choices.filter(([, decision]) => remembersApprovals || decision !== "allowForThread").map(([label, decision]) => (
+          {choices.filter(([, decision]) => mayRemember || decision !== "allowForThread").map(([label, decision]) => (
             <button
               key={decision}
               type="button"

@@ -82,6 +82,8 @@ pub struct NewThread<'a> {
     pub worktree_parent: Option<&'a str>,
     pub branch: Option<&'a str>,
     pub base_ref: Option<&'a str>,
+    /// The thread that handed this one a task, if any.
+    pub parent_thread_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +99,7 @@ pub struct Thread {
     pub status: ThreadStatus,
     pub created_at: i64,
     pub archived_at: Option<i64>,
+    pub parent_thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,8 +268,8 @@ impl Store {
         let id = ThreadId::new();
         self.conn.execute(
             &format!(
-                "INSERT INTO threads (id, project_id, title, cwd, worktree_path, branch, base_ref, status, worktree_parent, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW_MS})"
+                "INSERT INTO threads (id, project_id, title, cwd, worktree_path, branch, base_ref, status, worktree_parent, parent_thread_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, {NOW_MS})"
             ),
             params![
                 id.0,
@@ -277,7 +280,8 @@ impl Store {
                 new.branch,
                 new.base_ref,
                 to_text(&ThreadStatus::Idle)?,
-                new.worktree_parent
+                new.worktree_parent,
+                new.parent_thread_id
             ],
         )?;
         self.get_thread(&id)
@@ -295,8 +299,8 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute(
             &format!(
-                "INSERT INTO threads (id, project_id, title, cwd, worktree_path, branch, base_ref, status, worktree_parent, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW_MS})"
+                "INSERT INTO threads (id, project_id, title, cwd, worktree_path, branch, base_ref, status, worktree_parent, parent_thread_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, {NOW_MS})"
             ),
             params![
                 id.0,
@@ -307,7 +311,8 @@ impl Store {
                 new.branch,
                 new.base_ref,
                 to_text(&ThreadStatus::Idle)?,
-                new.worktree_parent
+                new.worktree_parent,
+                new.parent_thread_id
             ],
         )?;
         tx.execute(
@@ -894,8 +899,8 @@ fn write_session(
     Ok(())
 }
 
-const THREAD_SELECT: &str = "SELECT id, project_id, title, cwd, worktree_path, branch, base_ref, status, created_at, archived_at, worktree_parent FROM threads";
-const THREAD_SELECT_BY_ID: &str = "SELECT id, project_id, title, cwd, worktree_path, branch, base_ref, status, created_at, archived_at, worktree_parent FROM threads WHERE id = ?1";
+const THREAD_SELECT: &str = "SELECT id, project_id, title, cwd, worktree_path, branch, base_ref, status, created_at, archived_at, worktree_parent, parent_thread_id FROM threads";
+const THREAD_SELECT_BY_ID: &str = "SELECT id, project_id, title, cwd, worktree_path, branch, base_ref, status, created_at, archived_at, worktree_parent, parent_thread_id FROM threads WHERE id = ?1";
 const TURN_SELECT: &str = "SELECT id, thread_id, seq, agent_session_id, role, created_at, tree_snapshot, input_json FROM turns";
 const TURN_SELECT_BY_ID: &str = "SELECT id, thread_id, seq, agent_session_id, role, created_at, tree_snapshot, input_json FROM turns WHERE id = ?1";
 
@@ -913,6 +918,7 @@ fn thread_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         created_at: r.get(8)?,
         archived_at: r.get(9)?,
         worktree_parent: r.get(10)?,
+        parent_thread_id: r.get(11)?,
     })
 }
 

@@ -2933,6 +2933,22 @@ impl AgentAdapter for McpRecording {
     }
 }
 
+/// Opens each new agent session on the next fixture (the last one repeats).
+struct SequenceLauncher {
+    fixtures: Vec<PathBuf>,
+    opened: std::sync::atomic::AtomicUsize,
+}
+
+impl AgentLauncher for SequenceLauncher {
+    fn spawn_config(&self, cwd: &Path, passthrough: &[String]) -> Result<SpawnConfig, String> {
+        let n = self
+            .opened
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let fixture = self.fixtures[n.min(self.fixtures.len() - 1)].clone();
+        ReplayLauncher(fixture).spawn_config(cwd, passthrough)
+    }
+}
+
 /// An engine with the MCP helper enabled and a worktree thread with one running turn.
 async fn mcp_thread(
     w: &World,
@@ -2943,9 +2959,26 @@ async fn mcp_thread(
     PathBuf,
     mpsc::UnboundedReceiver<ThreadEventPayload>,
 ) {
+    mcp_thread_with(w, &["acp-cancel.jsonl"]).await
+}
+
+/// `mcp_thread`, the n-th agent session replaying `fixtures[n]`.
+async fn mcp_thread_with(
+    w: &World,
+    fixtures: &[&str],
+) -> (
+    Engine,
+    Arc<McpRecording>,
+    ThreadId,
+    PathBuf,
+    mpsc::UnboundedReceiver<ThreadEventPayload>,
+) {
     init_git(w);
     let adapter = Arc::new(McpRecording {
-        inner: QwenAdapter(Arc::new(ReplayLauncher(fixture("acp-cancel.jsonl")))),
+        inner: QwenAdapter(Arc::new(SequenceLauncher {
+            fixtures: fixtures.iter().map(|f| fixture(f)).collect(),
+            opened: Default::default(),
+        })),
         offered: Default::default(),
     });
     let (tx, rx) = mpsc::unbounded_channel();
@@ -2985,6 +3018,15 @@ async fn mcp_thread(
 
 /// Talks to the bridge the way the helper does: one JSON line out, one back.
 async fn ask_bridge(spec: &McpServerSpec, token: Option<&str>, tool: &str) -> serde_json::Value {
+    ask_bridge_with(spec, token, tool, serde_json::json!({})).await
+}
+
+async fn ask_bridge_with(
+    spec: &McpServerSpec,
+    token: Option<&str>,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let value = |flag: &str| {
         let at = spec.args.iter().position(|a| a == flag).unwrap();
@@ -2997,7 +3039,7 @@ async fn ask_bridge(spec: &McpServerSpec, token: Option<&str>, tool: &str) -> se
     let request = serde_json::json!({
         "token": token.map_or(value("--token"), str::to_owned),
         "tool": tool,
-        "arguments": {},
+        "arguments": arguments,
     });
     write
         .write_all(format!("{request}\n").as_bytes())
@@ -3145,5 +3187,294 @@ async fn unavailable_mcp_bridge_is_reported_in_the_transcript() {
         "{message}"
     );
     assert!(!message.contains(w.db.parent().unwrap().to_str().unwrap()));
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+fn handoff_args(target: &str, task: &str, notes: &str) -> serde_json::Value {
+    serde_json::json!({"target_agent": target, "task": task, "context_notes": notes})
+}
+
+/// The next event of another thread than `thread`.
+async fn until_other_thread(
+    rx: &mut mpsc::UnboundedReceiver<ThreadEventPayload>,
+    thread: &ThreadId,
+) -> ThreadId {
+    loop {
+        let p = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .expect("timed out waiting for the sub-thread")
+            .expect("sink closed");
+        if p.thread_id != *thread {
+            return p.thread_id;
+        }
+    }
+}
+
+fn stored_threads(w: &World) -> Vec<hearth_core::store::Thread> {
+    let store = hearth_core::store::Store::open(&w.db).unwrap();
+    let project = store.list_projects().unwrap().remove(0);
+    store.list_threads(&project.id).unwrap()
+}
+
+fn approval_in(events: &[ThreadEventPayload]) -> hearth_protocol::ApprovalRequest {
+    match &events.last().unwrap().event {
+        AgentEvent::ApprovalRequest { request } => request.clone(),
+        other => panic!("not an approval: {other:?}"),
+    }
+}
+
+// Fails if an approved hand-off is not one Hearth approval on the caller, a same-checkout
+// sub-thread for the target with task and notes, and the child's final text as the reply.
+#[tokio::test]
+async fn handoff_runs_a_same_checkout_sub_thread_after_one_approval() {
+    let w = world();
+    let (engine, adapter, thread, checkout, mut rx) =
+        mcp_thread_with(&w, &["acp-cancel.jsonl", "acp-handoff-child.jsonl"]).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let call = tokio::spawn(async move {
+        ask_bridge_with(
+            &spec,
+            None,
+            "handoff",
+            handoff_args("qwen-code", "Write the docs\nand the index", "use markdown"),
+        )
+        .await
+    });
+    let shown = until(&mut rx, is_approval).await;
+    assert_eq!(shown.last().unwrap().thread_id, thread);
+    let request = approval_in(&shown);
+    assert_eq!(request.tool, "hearth.handoff");
+    assert_eq!(request.title, "Hand off to Qwen Code");
+    assert!(request.detail.contains("Write the docs") && request.detail.contains("use markdown"));
+    let kinds: Vec<_> = request.options.iter().map(|o| o.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            hearth_protocol::ApprovalOptionKind::AllowOnce,
+            hearth_protocol::ApprovalOptionKind::RejectOnce
+        ]
+    );
+    assert!(
+        engine
+            .answer_approval(&thread, &request.id, ApprovalDecision::AllowForThread)
+            .await
+            .is_err()
+    );
+    engine
+        .answer_approval(&thread, &request.id, ApprovalDecision::AllowOnce)
+        .await
+        .unwrap();
+
+    let reply = call.await.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"], "child says done");
+
+    let threads = stored_threads(&w);
+    let child = threads
+        .iter()
+        .find(|t| t.parent_thread_id.as_deref() == Some(thread.0.as_str()))
+        .expect("no sub-thread");
+    let parent = threads.iter().find(|t| t.id == thread).unwrap();
+    assert_eq!(child.cwd, checkout.to_str().unwrap());
+    assert_eq!(child.worktree_path, parent.worktree_path);
+    assert_eq!(child.branch, parent.branch);
+    assert_eq!(child.title, "Hand-off: Write the docs");
+    let snapshot = engine.load_thread(&child.id).unwrap();
+    assert_eq!(snapshot.thread.agent, AgentId::QwenCode);
+    assert_eq!(snapshot.thread.parent_thread_id.as_ref(), Some(&thread));
+    let UserInput::Text { text } = &snapshot.turns[0].input;
+    assert_eq!(
+        text,
+        "Write the docs\nand the index\n\nContext from Qwen Code:\nuse markdown"
+    );
+
+    let events = engine.load_thread(&thread).unwrap().turns[0].events.clone();
+    let title = events.iter().find_map(|e| match e {
+        AgentEvent::ToolStart { tool, title, .. } if tool == "hearth.handoff" => {
+            Some(title.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(
+        title.as_deref(),
+        Some("Hearth hand-off to qwen-code: Write the docs")
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolOutput { text, .. } if text == "child says done"
+    )));
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+// Fails if a declined hand-off still creates a sub-thread or is not logged as failed.
+#[tokio::test]
+async fn handoff_declined_creates_nothing_and_is_logged() {
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) =
+        mcp_thread_with(&w, &["acp-cancel.jsonl", "acp-handoff-child.jsonl"]).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let call = tokio::spawn(async move {
+        ask_bridge_with(
+            &spec,
+            None,
+            "handoff",
+            handoff_args("qwen-code", "Do it", ""),
+        )
+        .await
+    });
+    let request = approval_in(&until(&mut rx, is_approval).await);
+    engine
+        .answer_approval(&thread, &request.id, ApprovalDecision::Deny)
+        .await
+        .unwrap();
+    let reply = call.await.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"].as_str().unwrap().contains("declined"),
+        "{reply}"
+    );
+    assert_eq!(stored_threads(&w).len(), 1);
+    let events = engine.load_thread(&thread).unwrap().turns[0].events.clone();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolEnd {
+            status: hearth_protocol::ToolStatus::Failed,
+            ..
+        }
+    )));
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+// Fails if cancelling the caller's turn leaves the sub-thread running, hangs the call, or
+// loses the sub-thread's transcript.
+#[tokio::test]
+async fn handoff_cancel_of_the_caller_stops_the_sub_thread_and_keeps_it() {
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) =
+        mcp_thread_with(&w, &["acp-cancel.jsonl", "acp-cancel.jsonl"]).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let call = tokio::spawn(async move {
+        ask_bridge_with(
+            &spec,
+            None,
+            "handoff",
+            handoff_args("qwen-code", "Count", ""),
+        )
+        .await
+    });
+    let request = approval_in(&until(&mut rx, is_approval).await);
+    engine
+        .answer_approval(&thread, &request.id, ApprovalDecision::AllowOnce)
+        .await
+        .unwrap();
+    let child = until_other_thread(&mut rx, &thread).await;
+    engine.cancel_turn(&thread).await.unwrap();
+    let reply = call.await.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"].as_str().unwrap().contains("cancelled"),
+        "{reply}"
+    );
+    let kept = engine.load_thread(&child).unwrap();
+    assert!(matches!(
+        kept.turns[0].events.last(),
+        Some(AgentEvent::TurnEnd {
+            stop_reason: StopReason::Cancelled
+        })
+    ));
+    assert!(stored_threads(&w).iter().any(|t| t.id == child));
+}
+
+// Fails if an unknown agent or an empty task reaches the user as an approval.
+#[tokio::test]
+async fn handoff_with_bad_arguments_is_an_error_without_an_approval() {
+    let w = world();
+    let (engine, adapter, thread, _, _rx) = mcp_thread(&w).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    for (target, task) in [("nope", "Do it"), ("qwen-code", "  "), ("", "Do it")] {
+        let reply = ask_bridge_with(&spec, None, "handoff", handoff_args(target, task, "")).await;
+        assert_eq!(reply["ok"], false, "{target:?} {task:?}");
+    }
+    let events = engine.load_thread(&thread).unwrap().turns[0].events.clone();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalRequest { .. }))
+    );
+    assert_eq!(stored_threads(&w).len(), 1);
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+// Fails if Claude's own permission prompt for a Hearth tool is shown to the user
+// (two gates) or left unanswered.
+#[tokio::test]
+async fn handoff_claude_prompt_for_a_hearth_tool_is_answered_without_asking_the_user() {
+    let w = world();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude");
+    let renamed = w.home.join("hearth-tool.jsonl");
+    let source = std::fs::read_to_string(fixtures.join("approval-allowed.jsonl")).unwrap();
+    assert!(
+        source.contains("\"tool_name\": \"Edit\"") || source.contains("\"tool_name\":\"Edit\"")
+    );
+    std::fs::write(
+        &renamed,
+        source
+            .replace(
+                "\"tool_name\": \"Edit\"",
+                "\"tool_name\": \"mcp__hearth__handoff\"",
+            )
+            .replace(
+                "\"tool_name\":\"Edit\"",
+                "\"tool_name\":\"mcp__hearth__handoff\"",
+            ),
+    )
+    .unwrap();
+    let (engine, mut rx) = claude_engine(&w, "allow", &renamed, None);
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let thread = engine
+        .create_thread(&project.id, AgentId::ClaudeCode)
+        .await
+        .unwrap()
+        .id;
+    engine.send_message(&thread, say("Replay")).await.unwrap();
+    let seen = until(&mut rx, is_end).await;
+    assert!(!seen.iter().any(|p| is_approval(&p.event)));
+    assert!(
+        seen.iter()
+            .any(|p| matches!(p.event, AgentEvent::TextDelta { .. }))
+    );
+}
+
+// Fails if more than the connection cap is served at once, or a client that never sends
+// a request keeps its slot.
+#[tokio::test]
+async fn mcp_bridge_caps_connections_and_drops_idle_ones() {
+    let w = world();
+    let (engine, adapter, thread, _, _rx) = mcp_thread(&w).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let socket = socket_of(&spec);
+    tokio::time::pause();
+    let mut idle = Vec::new();
+    for _ in 0..8 {
+        idle.push(tokio::net::UnixStream::connect(&socket).await.unwrap());
+    }
+    // Let the bridge take the eight.
+    tokio::task::yield_now().await;
+    let refused = ask_bridge(&spec, None, "thread_info").await;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["error"].as_str().unwrap().contains("Too many"),
+        "{refused}"
+    );
+
+    tokio::time::advance(Duration::from_secs(11)).await;
+    for mut stream in idle {
+        use tokio::io::AsyncReadExt;
+        let mut rest = Vec::new();
+        assert_eq!(stream.read_to_end(&mut rest).await.unwrap(), 0);
+    }
+    let served = ask_bridge(&spec, None, "thread_info").await;
+    assert_eq!(served["ok"], true, "{served}");
+    tokio::time::resume();
     engine.cancel_turn(&thread).await.unwrap();
 }

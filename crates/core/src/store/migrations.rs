@@ -73,4 +73,6 @@ pub(super) const MIGRATIONS: &[&str] = &[
     // 2: the user's message on a user turn (a UserInput as JSON).
     "ALTER TABLE turns ADD COLUMN input_json TEXT;",
     "ALTER TABLE threads ADD COLUMN worktree_parent TEXT;",
+    // 4: a hand-off sub-thread points at the thread that asked for it.
+    "ALTER TABLE threads ADD COLUMN parent_thread_id TEXT;",
 ];

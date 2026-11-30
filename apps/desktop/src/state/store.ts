@@ -134,11 +134,30 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       set((s) => ({ modelPickers: { ...s.modelPickers, [threadId]: picker } }));
     };
 
+    // A thread the app has not listed (a hand-off sub-thread the engine just
+    // made) shows up in the sidebar once, after its first event.
+    const reloadedFor = new Set<string>();
+    const reloadThreads = async () => {
+      try {
+        const projects = get().projects;
+        const lists = await Promise.all(projects.map((p) => ipc.listThreads(p.id)));
+        set({ threads: Object.fromEntries(projects.map((p, i) => [p.id, lists[i] ?? []])) });
+      } catch (e) {
+        fail(e);
+      }
+    };
+
     const flush = () => {
       frameScheduled = false;
       if (buffer.length === 0) return;
       const batch = buffer;
       buffer = [];
+      const listed = new Set(Object.values(get().threads).flatMap((list) => list.map((t) => t.id)));
+      const fresh = batch.find((p) => !listed.has(p.threadId) && !reloadedFor.has(p.threadId));
+      if (fresh && get().projects.length > 0) {
+        reloadedFor.add(fresh.threadId);
+        void reloadThreads();
+      }
       set((s) => {
         const transcripts = { ...s.transcripts };
         let models: Map<string, string> | undefined;

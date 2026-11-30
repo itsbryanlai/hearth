@@ -38,6 +38,8 @@ export type ThreadSummary = {
   model: string;
   branch: string | null;
   archived: boolean;
+  /** Set on a hand-off sub-thread: the thread that asked for it. */
+  parentThreadId?: ThreadId | null;
 };
 
 export type ModelChoice = { id: string; label: string; resolvedId: string | null };
