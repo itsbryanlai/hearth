@@ -206,6 +206,16 @@ pub struct DiffFile {
     pub status: String,
 }
 
+/// How much a working tree differs from its base: changed files and changed lines.
+/// A binary file counts as a file and adds no lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffStat {
+    pub files: u64,
+    pub added: u64,
+    pub deleted: u64,
+}
+
 /// The meaning of a displayed unified diff row.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -455,6 +465,8 @@ pub fn recover_live_reviews(guard: &FsGuard, parent: &Path) -> Result<(), String
 #[cfg(unix)]
 pub struct LiveReview {
     git: PrivateGit,
+    base: String,
+    after: String,
     files: Vec<RawDiffFile>,
     _directory: ReviewDirectory,
 }
@@ -500,8 +512,34 @@ impl LiveReview {
         let files = raw_files(&git, base, &after)?;
         Ok(Self {
             git,
+            base: base.to_owned(),
+            after,
             files,
             _directory: directory,
+        })
+    }
+
+    /// Counts the captured files and lines against the saved base.
+    pub fn stat(&self) -> Result<DiffStat, String> {
+        let output = self.git.git(
+            &[
+                "diff".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+                "--numstat".into(),
+                "-z".into(),
+                "-M".into(),
+                self.base.clone().into(),
+                self.after.clone().into(),
+                "--".into(),
+            ],
+            &mut &[][..],
+        )?;
+        let (added, deleted) = sum_numstat(&output)?;
+        Ok(DiffStat {
+            files: self.files.len() as u64,
+            added,
+            deleted,
         })
     }
 
@@ -517,6 +555,36 @@ impl LiveReview {
             .ok_or("unknown diff file")?;
         diff_raw_file(&self.git, file)
     }
+}
+
+/// Sums `git diff --numstat -z`: `added TAB deleted TAB path NUL`, with the path
+/// empty and followed by the old and new path for a rename. Binary files show `-`.
+#[cfg(unix)]
+fn sum_numstat(output: &[u8]) -> Result<(u64, u64), String> {
+    let (mut added, mut deleted) = (0u64, 0u64);
+    let mut fields = output.split(|b| *b == 0).filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        let mut parts = field.splitn(3, |b| *b == b'\t');
+        let (Some(a), Some(d), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            return Err("unexpected diff statistics".into());
+        };
+        let count = |n: &[u8]| -> Result<u64, String> {
+            if n == b"-" {
+                return Ok(0);
+            }
+            std::str::from_utf8(n)
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| "unexpected diff statistics".to_owned())
+        };
+        added = added.saturating_add(count(a)?);
+        deleted = deleted.saturating_add(count(d)?);
+        if path.is_empty() {
+            fields.next();
+            fields.next();
+        }
+    }
+    Ok((added, deleted))
 }
 
 /// Reads one previously listed path and parses its unified hunks.

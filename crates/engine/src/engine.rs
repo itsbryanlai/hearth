@@ -869,6 +869,28 @@ impl Engine {
         Ok(Some(WorktreeReview { id, files }))
     }
 
+    /// Counts the changed files and lines of a thread's worktree against its
+    /// saved base; `None` for a thread without one. Holds no review state.
+    #[cfg(unix)]
+    pub async fn worktree_diff_stat(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Option<hearth_core::snapshot::DiffStat>, EngineError> {
+        let Some((_, _, _, review, _)) = self.capture_worktree(thread).await? else {
+            return Ok(None);
+        };
+        // Dropping a review removes its private copy of the objects; keep that off the runtime.
+        tokio::task::spawn_blocking(move || {
+            let stat = review.stat();
+            drop(review);
+            stat
+        })
+        .await
+        .map_err(|e| EngineError(e.to_string()))?
+        .map(Some)
+        .map_err(EngineError)
+    }
+
     /// One guarded capture of a worktree against its saved base. It touches no
     /// review state, so callers that are not the Changes panel can use it.
     #[cfg(unix)]

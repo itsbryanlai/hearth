@@ -16,6 +16,7 @@
     "allow-load-thread",
     "allow-review-turns",
     "allow-start-worktree-review",
+    "allow-worktree-diff-stat",
     "allow-worktree-diff-files",
     "allow-worktree-diff-file",
     "allow-release-worktree-review",
