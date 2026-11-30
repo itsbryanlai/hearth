@@ -91,7 +91,7 @@ struct Inner {
     cancel_grace_ms: AtomicU64,
     /// Hand-off approvals the engine itself asks for, keyed by approval id.
     #[cfg(unix)]
-    handoffs: Mutex<HashMap<ApprovalId, bridge::PendingHandoff>>,
+    handoffs: Mutex<bridge::Handoffs>,
 }
 
 #[cfg(unix)]
@@ -2217,22 +2217,26 @@ async fn flush(
 ) {
     let mut events = coalesce(items);
     let mut auto_answered = Vec::new();
-    // The agent's own prompt for Hearth's tools is answered here: Hearth asks
-    // the user itself, once, when the call needs it.
-    events.retain(|e| match &e.event {
-        AgentEvent::ApprovalRequest { request }
-            if live
-                .process
-                .is_own_mcp_request(request, crate::agents::HEARTH_MCP_SERVER) =>
-        {
-            auto_answered.push(request.clone());
-            false
-        }
-        _ => true,
-    });
+    // This session's own, per-session name for Hearth's MCP server (none without a bridge).
+    #[cfg(unix)]
+    let own_server = lock(&live.bridge).as_ref().map(|b| b.spec.name.clone());
+    #[cfg(not(unix))]
+    let own_server: Option<String> = None;
     for e in &mut events {
         if let AgentEvent::ApprovalRequest { request } = &mut e.event {
-            if live.remembers_approvals && rule_matches(&lock(&inner.store), thread, request) {
+            // The agent's own prompt for Hearth's tools is answered here (and
+            // shown as such): Hearth asks the user itself, once, when needed.
+            if own_server
+                .as_deref()
+                .is_some_and(|server| live.process.is_own_mcp_request(request, server))
+            {
+                auto_answered.push(request.clone());
+                request.title = format!(
+                    "{} (allowed automatically: Hearth's own tool)",
+                    request.title
+                );
+            } else if live.remembers_approvals && rule_matches(&lock(&inner.store), thread, request)
+            {
                 auto_answered.push(request.clone());
                 request.title = format!("{} (allowed for this thread)", request.title);
             } else {

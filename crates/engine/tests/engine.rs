@@ -3065,6 +3065,7 @@ async fn mcp_thread_info_reports_the_worktree_and_is_logged() {
     let spec = adapter.offered.lock().unwrap()[0].clone();
     assert_eq!(spec.command, "/opt/hearth/hearth-desktop");
     assert_eq!(spec.args[0], "--hearth-mcp");
+    assert!(spec.name.starts_with("hearth_") && spec.name.len() == "hearth_".len() + 8);
 
     let reply = ask_bridge(&spec, None, "thread_info").await;
     assert_eq!(reply["ok"], true, "{reply}");
@@ -3405,44 +3406,236 @@ async fn handoff_with_bad_arguments_is_an_error_without_an_approval() {
     engine.cancel_turn(&thread).await.unwrap();
 }
 
-// Fails if Claude's own permission prompt for a Hearth tool is shown to the user
-// (two gates) or left unanswered.
-#[tokio::test]
-async fn handoff_claude_prompt_for_a_hearth_tool_is_answered_without_asking_the_user() {
-    let w = world();
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude");
-    let renamed = w.home.join("hearth-tool.jsonl");
-    let source = std::fs::read_to_string(fixtures.join("approval-allowed.jsonl")).unwrap();
-    assert!(
-        source.contains("\"tool_name\": \"Edit\"") || source.contains("\"tool_name\":\"Edit\"")
-    );
-    std::fs::write(
-        &renamed,
-        source
+/// Claude's replay adapter whose recorded permission request names `tool_template`
+/// (`{name}` = the per-session name Hearth gave its MCP server), written when the
+/// session opens.
+struct NamedToolClaude {
+    inner: ClaudeAdapter,
+    fixture: PathBuf,
+    source: String,
+    tool_template: String,
+    offered: std::sync::Mutex<Vec<McpServerSpec>>,
+}
+
+impl AgentAdapter for NamedToolClaude {
+    fn availability(&self) -> AgentFuture<'_, AgentStatus> {
+        self.inner.availability()
+    }
+
+    fn open_session<'a>(
+        &'a self,
+        cwd: &'a Path,
+        resume_id: Option<&'a str>,
+        passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
+    ) -> AgentFuture<'a, Result<OpenSession, String>> {
+        let name = mcp.map_or("none", |m| m.name.as_str());
+        let tool = self.tool_template.replace("{name}", name);
+        let edited = self
+            .source
             .replace(
                 "\"tool_name\": \"Edit\"",
-                "\"tool_name\": \"mcp__hearth__handoff\"",
+                &format!("\"tool_name\": \"{tool}\""),
             )
             .replace(
                 "\"tool_name\":\"Edit\"",
-                "\"tool_name\":\"mcp__hearth__handoff\"",
-            ),
+                &format!("\"tool_name\":\"{tool}\""),
+            );
+        assert_ne!(edited, self.source);
+        std::fs::write(&self.fixture, edited).unwrap();
+        self.offered.lock().unwrap().extend(mcp.cloned());
+        self.inner.open_session(cwd, resume_id, passthrough, mcp)
+    }
+}
+
+// Fails if Claude's prompt for one of this session's two exact Hearth tools is shown for
+// approval (two gates) or not visible in the transcript, or if any other tool is auto-allowed:
+// another tool of the server, a server with a longer name, or a server plainly named "hearth".
+#[tokio::test]
+async fn handoff_claude_auto_allows_only_hearths_exact_tools_and_shows_it() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude");
+    let source = std::fs::read_to_string(fixtures.join("approval-allowed.jsonl")).unwrap();
+    for (tool, automatic) in [
+        ("mcp__{name}__handoff", true),
+        ("mcp__{name}__thread_info", true),
+        ("mcp__{name}__other", false),
+        ("mcp__{name}__run", false),
+        ("mcp__{name}x__handoff", false),
+        ("mcp__hearth__handoff", false),
+    ] {
+        let w = world();
+        let fixture_path = w.home.join("hearth-tool.jsonl");
+        std::fs::write(&fixture_path, &source).unwrap();
+        let adapter = Arc::new(NamedToolClaude {
+            inner: claude_adapter(&w, "allow", &fixture_path, None),
+            fixture: fixture_path,
+            source: source.clone(),
+            tool_template: tool.to_owned(),
+            offered: Default::default(),
+        });
+        let (engine, mut rx) = engine_with_claude(&w, adapter.clone());
+        engine.set_mcp_helper(
+            "/opt/hearth/hearth-desktop".into(),
+            vec!["--hearth-mcp".into()],
+        );
+        let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, AgentId::ClaudeCode)
+            .await
+            .unwrap()
+            .id;
+        engine.send_message(&thread, say("Replay")).await.unwrap();
+        let name = adapter.offered.lock().unwrap()[0].name.clone();
+        let hex = name.strip_prefix("hearth_").expect(&name);
+        assert!(
+            hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{name}"
+        );
+        if automatic {
+            let seen = until(&mut rx, is_end).await;
+            let request = seen
+                .iter()
+                .find_map(|p| match &p.event {
+                    AgentEvent::ApprovalRequest { request } => Some(request.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{tool}: the allowance is not in the transcript"));
+            assert!(
+                request
+                    .title
+                    .ends_with(" (allowed automatically: Hearth's own tool)"),
+                "{tool}: {}",
+                request.title
+            );
+        } else {
+            let seen = until(&mut rx, is_approval).await;
+            let request = approval_in(&seen);
+            assert!(!request.title.contains("allowed automatically"), "{tool}");
+            // Still waiting for the user: answering is what lets the turn end.
+            engine
+                .answer_approval(&thread, &request.id, ApprovalDecision::AllowOnce)
+                .await
+                .unwrap();
+            until(&mut rx, is_end).await;
+        }
+    }
+}
+
+// Fails if a hand-off keeps waiting (or can still be allowed and start a sub-thread) after
+// its calling turn ended without a cancel.
+#[tokio::test]
+async fn handoff_pending_approval_is_declined_when_the_calling_turn_ends() {
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) = mcp_thread_with(
+        &w,
+        &["acp-approval-allowed.jsonl", "acp-handoff-child.jsonl"],
     )
-    .unwrap();
-    let (engine, mut rx) = claude_engine(&w, "allow", &renamed, None);
-    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
-    let thread = engine
-        .create_thread(&project.id, AgentId::ClaudeCode)
+    .await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let agents_own = approval_in(&until(&mut rx, is_approval).await);
+    let call = tokio::spawn(async move {
+        ask_bridge_with(
+            &spec,
+            None,
+            "handoff",
+            handoff_args("qwen-code", "Do it", ""),
+        )
         .await
-        .unwrap()
-        .id;
-    engine.send_message(&thread, say("Replay")).await.unwrap();
-    let seen = until(&mut rx, is_end).await;
-    assert!(!seen.iter().any(|p| is_approval(&p.event)));
+    });
+    let ours = approval_in(&until(&mut rx, is_approval).await);
+    assert_eq!(ours.tool, "hearth.handoff");
+    // The agent's own request is answered, so the turn runs to its end.
+    engine
+        .answer_approval(&thread, &agents_own.id, ApprovalDecision::AllowOnce)
+        .await
+        .unwrap();
+    let reply = call.await.unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    let late = engine
+        .answer_approval(&thread, &ours.id, ApprovalDecision::AllowOnce)
+        .await
+        .unwrap_err();
+    assert!(late.to_string().contains("no longer waiting"), "{late}");
+    assert_eq!(stored_threads(&w).len(), 1);
+}
+
+// Fails if a second hand-off from one thread is accepted while the first is in flight.
+#[tokio::test]
+async fn handoff_second_concurrent_call_on_one_thread_is_refused() {
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) =
+        mcp_thread_with(&w, &["acp-cancel.jsonl", "acp-handoff-child.jsonl"]).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let first_spec = spec.clone();
+    let first = tokio::spawn(async move {
+        ask_bridge_with(
+            &first_spec,
+            None,
+            "handoff",
+            handoff_args("qwen-code", "One", ""),
+        )
+        .await
+    });
+    let request = approval_in(&until(&mut rx, is_approval).await);
+    let second =
+        ask_bridge_with(&spec, None, "handoff", handoff_args("qwen-code", "Two", "")).await;
+    assert_eq!(second["ok"], false);
     assert!(
-        seen.iter()
-            .any(|p| matches!(p.event, AgentEvent::TextDelta { .. }))
+        second["error"]
+            .as_str()
+            .unwrap()
+            .contains("already in progress"),
+        "{second}"
     );
+    engine
+        .answer_approval(&thread, &request.id, ApprovalDecision::Deny)
+        .await
+        .unwrap();
+    assert_eq!(first.await.unwrap()["ok"], false);
+    engine.cancel_turn(&thread).await.unwrap();
+}
+
+// Fails if a helper that went away leaves its hand-off waiting for an answer.
+#[tokio::test]
+async fn handoff_helper_disconnect_cancels_the_waiting_call() {
+    use tokio::io::AsyncWriteExt;
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) =
+        mcp_thread_with(&w, &["acp-cancel.jsonl", "acp-handoff-child.jsonl"]).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let at = spec.args.iter().position(|a| a == "--token").unwrap();
+    let mut stream = tokio::net::UnixStream::connect(socket_of(&spec))
+        .await
+        .unwrap();
+    let request = serde_json::json!({
+        "token": spec.args[at + 1],
+        "tool": "handoff",
+        "arguments": handoff_args("qwen-code", "Do it", ""),
+    });
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let ours = approval_in(&until(&mut rx, is_approval).await);
+    drop(stream);
+    // The call ends (and is logged as failed) once the bridge noticed.
+    until(&mut rx, |e| {
+        matches!(
+            e,
+            AgentEvent::ToolEnd {
+                status: hearth_protocol::ToolStatus::Failed,
+                ..
+            }
+        )
+    })
+    .await;
+    let late = engine
+        .answer_approval(&thread, &ours.id, ApprovalDecision::AllowOnce)
+        .await
+        .unwrap_err();
+    assert!(late.to_string().contains("no longer waiting"), "{late}");
+    assert_eq!(stored_threads(&w).len(), 1);
+    engine.cancel_turn(&thread).await.unwrap();
 }
 
 // Fails if more than the connection cap is served at once, or a client that never sends

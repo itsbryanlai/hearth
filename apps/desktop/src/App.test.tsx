@@ -93,7 +93,9 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
   } satisfies Record<keyof Ipc, unknown>;
   const send = (event: AgentEvent, seq = 1, model?: string) =>
     act(() => emit({ threadId: "th", turnId: "t1", seq, event, model }));
-  return { ipc: ipc as Ipc & typeof ipc, send };
+  const sendFor = (threadId: string, event: AgentEvent, seq = 1) =>
+    act(() => emit({ threadId, turnId: "t1", seq, event }));
+  return { ipc: ipc as Ipc & typeof ipc, send, sendFor };
 }
 
 async function openThread(ipc: Ipc, f = frames()) {
@@ -429,6 +431,34 @@ test("a hand-off approval offers only Allow once and Deny and answers the backen
   expect(screen.queryByRole("button", { name: "Allow for this thread" })).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Allow once" }));
   expect(ipc.answerApproval).toHaveBeenCalledExactlyOnceWith("th", "h1", "allowOnce");
+});
+
+// Fails if a hand-off sub-thread never reaches the sidebar, replaces the other threads, or
+// is not shown under its parent.
+test("an event for an unlisted sub-thread lists it under its parent without dropping others", async () => {
+  const { ipc, sendFor } = fakeIpc();
+  const child = { ...THREAD, id: "kid", title: "Hand-off: write docs", parentThreadId: "th" };
+  const other = { ...THREAD, id: "zz", title: "Unrelated" };
+  ipc.listThreads.mockResolvedValueOnce([THREAD, other]).mockResolvedValue([THREAD, other, child]);
+  const { f } = await openThread(ipc);
+  await sendFor("kid", { kind: "text.delta", text: "hi" });
+  f.run();
+  const row = await screen.findByRole("button", { name: /Hand-off: write docs/ });
+  expect(row.textContent?.startsWith("↳ ")).toBe(true);
+  const names = screen.getAllByRole("button", { name: /Thread one|Unrelated|Hand-off/ }).map((b) => b.textContent);
+  expect(names.map((n) => n?.replace(/^↳ /, "").split(" · ")[0])).toEqual(["Thread one", "Hand-off: write docs", "Unrelated"]);
+});
+
+// Fails if every frame refetches the thread lists although all events are for listed threads.
+test("events for listed threads never reload the thread lists", async () => {
+  const { ipc, send } = fakeIpc();
+  const { f } = await openThread(ipc);
+  const calls = ipc.listThreads.mock.calls.length;
+  await send({ kind: "text.delta", text: "a" });
+  f.run();
+  await send({ kind: "text.delta", text: "b" }, 2);
+  f.run();
+  expect(ipc.listThreads.mock.calls.length).toBe(calls);
 });
 
 // Fails if the latest turn or selected file cannot be reviewed and closing loses the composer.

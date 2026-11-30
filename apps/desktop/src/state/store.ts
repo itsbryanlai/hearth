@@ -116,7 +116,9 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
   const pendingSends = new Map<string, { modelUpdated: boolean }>();
   let unsubscribe: (() => void) | undefined;
 
-  return createStore<AppState>()((set, get) => {
+  // Every thread id the sidebar lists; rebuilt only when `threads` changes.
+  let listed = new Set<string>();
+  const store = createStore<AppState>()((set, get) => {
     const setTranscript = (threadId: string, f: (t: Transcript) => Transcript) =>
       set((s) => ({
         transcripts: { ...s.transcripts, [threadId]: f(s.transcripts[threadId] ?? emptyTranscript) },
@@ -141,7 +143,16 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       try {
         const projects = get().projects;
         const lists = await Promise.all(projects.map((p) => ipc.listThreads(p.id)));
-        set({ threads: Object.fromEntries(projects.map((p, i) => [p.id, lists[i] ?? []])) });
+        // Add what is missing; threads the user changed meanwhile stay as they are.
+        set((s) => ({
+          threads: Object.fromEntries(
+            projects.map((p, i) => {
+              const have = s.threads[p.id] ?? [];
+              const ids = new Set(have.map((t) => t.id));
+              return [p.id, [...have, ...(lists[i] ?? []).filter((t) => !ids.has(t.id))]];
+            }),
+          ),
+        }));
       } catch (e) {
         fail(e);
       }
@@ -152,7 +163,6 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       if (buffer.length === 0) return;
       const batch = buffer;
       buffer = [];
-      const listed = new Set(Object.values(get().threads).flatMap((list) => list.map((t) => t.id)));
       const fresh = batch.find((p) => !listed.has(p.threadId) && !reloadedFor.has(p.threadId));
       if (fresh && get().projects.length > 0) {
         reloadedFor.add(fresh.threadId);
@@ -434,4 +444,9 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       },
     };
   });
+  store.subscribe((state, previous) => {
+    if (state.threads === previous.threads) return;
+    listed = new Set(Object.values(state.threads).flatMap((list) => list.map((t) => t.id)));
+  });
+  return store;
 }

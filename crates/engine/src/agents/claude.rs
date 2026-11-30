@@ -214,13 +214,12 @@ impl AgentSession for ClaudeSession {
 
     fn turn_completed(&self) {}
 
-    /// Claude Code names an MCP tool `mcp__<server>__<tool>`.
+    /// Claude Code names an MCP tool `mcp__<server>__<tool>`; only Hearth's exact tools match.
     fn is_own_mcp_request(&self, request: &ApprovalRequest, server: &str) -> bool {
         request
             .tool
-            .strip_prefix("mcp__")
-            .and_then(|rest| rest.strip_prefix(server))
-            .is_some_and(|rest| rest.starts_with("__"))
+            .strip_prefix(&format!("mcp__{server}__"))
+            .is_some_and(|tool| super::HEARTH_MCP_TOOLS.contains(&tool))
     }
 
     fn answer_approval<'a>(

@@ -992,6 +992,35 @@ mod tests {
 
     // Fails if usage is attributed to the wrong agent or model, a turn without usage
     // is dropped from the turn count, a replaced usage is summed twice, or a user turn counts.
+    // Fails if a hand-off sub-thread loses its parent link between save and load.
+    #[test]
+    fn parent_thread_id_round_trips() {
+        let mut f = fixture();
+        let child = f
+            .store
+            .create_thread_with_session(
+                &f.thread.project_id,
+                NewThread {
+                    title: "child",
+                    cwd: "/tmp/proj",
+                    parent_thread_id: Some(&f.thread.id.0),
+                    ..Default::default()
+                },
+                &AgentId::QwenCode,
+            )
+            .unwrap();
+        assert_eq!(
+            child.parent_thread_id.as_deref(),
+            Some(f.thread.id.0.as_str())
+        );
+        let loaded = f.store.get_thread(&child.id).unwrap();
+        assert_eq!(loaded.parent_thread_id, child.parent_thread_id);
+        assert_eq!(
+            f.store.get_thread(&f.thread.id).unwrap().parent_thread_id,
+            None
+        );
+    }
+
     #[test]
     fn usage_summary_groups_assistant_turns_by_agent_and_model() {
         let mut f = fixture();

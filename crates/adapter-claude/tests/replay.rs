@@ -201,13 +201,13 @@ async fn hands_the_agent_the_local_mcp_server_in_its_launch_arguments() {
     let root = TempDir::new().unwrap();
     let mut config = config(&root, "simple", "verbatim");
     config.mcp = Some(McpServer {
-        name: "hearth".into(),
+        name: "hearth_1a2b3c4d".into(),
         command: "/app/hearth-desktop".into(),
         args: vec!["--hearth-mcp".into(), "--token".into(), "t".into()],
     });
     config.env.push((
         "REPLAY_MCP".into(),
-        r#"{"mcpServers":{"hearth":{"type":"stdio","command":"/app/hearth-desktop","args":["--hearth-mcp","--token","t"]}}}"#.into(),
+        r#"{"mcpServers":{"hearth_1a2b3c4d":{"type":"stdio","command":"/app/hearth-desktop","args":["--hearth-mcp","--token","t"]}}}"#.into(),
     ));
     let client = ClaudeProcess::spawn(&config).await.unwrap();
     let items = collect(&mut client.prompt("Replay").await.unwrap()).await;

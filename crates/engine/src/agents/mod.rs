@@ -50,8 +50,8 @@ pub struct OpenSession {
     pub model: Option<String>,
 }
 
-/// The name Hearth's own MCP server is registered under in every agent.
-pub const HEARTH_MCP_SERVER: &str = "hearth";
+/// The tools of Hearth's own MCP server; an agent auto-allows exactly these.
+pub const HEARTH_MCP_TOOLS: [&str; 2] = ["handoff", "thread_info"];
 
 /// A local stdio MCP server the agent is told about for one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +102,7 @@ pub trait AgentSession: Send + Sync {
     fn turn_completed(&self);
 
     /// Whether this permission request is the agent asking to call a tool of
-    /// Hearth's own MCP server (`server`), in the agent's own naming. Hearth
+    /// Hearth's own MCP server (`server`, one of `HEARTH_MCP_TOOLS`), in the agent's own naming. Hearth
     /// answers those itself, so the user sees only Hearth's single prompt. An
     /// agent that cannot tell reliably says no and keeps its own prompt.
     fn is_own_mcp_request(&self, _request: &ApprovalRequest, _server: &str) -> bool {

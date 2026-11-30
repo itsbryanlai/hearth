@@ -274,11 +274,11 @@ async fn initialize_declares_no_capabilities_and_never_authenticates() {
 #[tokio::test]
 async fn offers_the_local_mcp_server_when_opening_and_resuming_a_session() {
     let server = McpServer {
-        name: "hearth".into(),
+        name: "hearth_1a2b3c4d".into(),
         command: "/app/hearth-desktop".into(),
         args: vec!["--hearth-mcp".into()],
     };
-    let expected = json!([{"name": "hearth", "command": "/app/hearth-desktop", "args": ["--hearth-mcp"], "env": []}]);
+    let expected = json!([{"name": "hearth_1a2b3c4d", "command": "/app/hearth-desktop", "args": ["--hearth-mcp"], "env": []}]);
     for resume in [false, true] {
         let p = start(
             if resume {

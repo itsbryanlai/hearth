@@ -26,7 +26,7 @@
 //! and a hand-off is refused.
 
 use super::{Engine, Inner, ThreadWork, lock, persist};
-use crate::agents::{HEARTH_MCP_SERVER, McpServerSpec};
+use crate::agents::McpServerSpec;
 use crate::api::AgentStatus;
 use hearth_core::fsguard::FsGuard;
 use hearth_core::store::{NewEvent, NewThread, ThreadStatus, TurnRole};
@@ -35,8 +35,10 @@ use hearth_protocol::{
     ApprovalRequest, StopReason, ThreadId, ToolKind, ToolStatus, TurnId, UserInput,
 };
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -45,14 +47,26 @@ use tokio::sync::{Semaphore, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_REQUEST: u64 = 64 * 1024;
-const SERVER_NAME: &str = HEARTH_MCP_SERVER;
 /// Calls served at the same time per session.
 const MAX_CONNECTIONS: usize = 8;
 /// How long a client has to send its request line.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Hand-off state of the engine.
+#[derive(Default)]
+pub(super) struct Handoffs {
+    /// Approvals the user has not answered yet.
+    pending: HashMap<ApprovalId, PendingHandoff>,
+    /// Approvals that stopped waiting unanswered (cancelled, turn ended,
+    /// caller gone); a late answer gets a clear error. Bounded.
+    closed: HashSet<ApprovalId>,
+    /// Threads with a hand-off in flight: one at a time per thread.
+    active: HashSet<ThreadId>,
+}
+
 /// A hand-off the user has not answered yet.
-pub(super) struct PendingHandoff {
+struct PendingHandoff {
+    running: Arc<super::RunningTurn>,
     thread: ThreadId,
     turn: TurnId,
     request: ApprovalRequest,
@@ -131,6 +145,9 @@ impl Bridge {
             return Err("the socket cannot be made private.".into());
         }
         let token = uuid::Uuid::new_v4().simple().to_string();
+        // A name only this session's agent knows: another server the user
+        // configured cannot pass for Hearth's tools. Random, never stored.
+        let name = format!("hearth_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         args.extend([
             "--socket".to_owned(),
             path.to_string_lossy().into_owned(),
@@ -149,7 +166,7 @@ impl Bridge {
             task,
             shared,
             spec: McpServerSpec {
-                name: SERVER_NAME.to_owned(),
+                name,
                 command: program.to_string_lossy().into_owned(),
                 args,
             },
@@ -216,6 +233,8 @@ async fn serve(stream: UnixStream, shared: Arc<Shared>) {
     ) {
         return;
     }
+    // What is left of the stream: the helper closing it means it gave up waiting.
+    let mut read = reader.into_inner().into_inner();
     let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
     let authorized = request
         .get("token")
@@ -225,7 +244,13 @@ async fn serve(stream: UnixStream, shared: Arc<Shared>) {
         let tool = request.get("tool").and_then(Value::as_str).unwrap_or("");
         let arguments = request.get("arguments").cloned().unwrap_or(Value::Null);
         let logged = log_start(&shared, tool, &arguments);
-        let outcome = call(&shared, tool, &arguments).await;
+        // Dropping the call (the helper left) cancels a waiting hand-off and its sub-thread.
+        let outcome = tokio::select! {
+            outcome = call(&shared, tool, &arguments) => outcome,
+            () = disconnected(&mut read) => {
+                Err("The caller disconnected before the call finished.".into())
+            }
+        };
         log_end(&shared, logged, &outcome);
         match outcome {
             Ok(result) => json!({"ok": true, "result": result}),
@@ -235,6 +260,13 @@ async fn serve(stream: UnixStream, shared: Arc<Shared>) {
         json!({"ok": false, "error": "Not authorized."})
     };
     let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
+}
+
+/// Resolves when the peer closes its end (or the read fails).
+async fn disconnected(read: &mut tokio::net::unix::OwnedReadHalf) {
+    let mut sink = [0u8; 256];
+    // The helper sends one line and then nothing; bytes are ignored.
+    while matches!(read.read(&mut sink).await, Ok(n) if n > 0) {}
 }
 
 async fn call(shared: &Shared, tool: &str, arguments: &Value) -> Result<Value, String> {
@@ -387,15 +419,36 @@ impl Drop for ChildGuard {
     }
 }
 
-/// Removes the pending approval however the call ends.
+/// Removes the pending approval however the call ends; one that ends
+/// unanswered is remembered as closed.
 struct PendingGuard<'a> {
     inner: &'a Inner,
     id: ApprovalId,
+    answered: bool,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        lock(&self.inner.handoffs).remove(&self.id);
+        let mut handoffs = lock(&self.inner.handoffs);
+        handoffs.pending.remove(&self.id);
+        if !self.answered {
+            if handoffs.closed.len() >= 256 {
+                handoffs.closed.clear();
+            }
+            handoffs.closed.insert(self.id.clone());
+        }
+    }
+}
+
+/// Marks the thread as having a hand-off in flight.
+struct ActiveGuard<'a> {
+    inner: &'a Inner,
+    thread: ThreadId,
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.inner.handoffs).active.remove(&self.thread);
     }
 }
 
@@ -407,16 +460,25 @@ impl Engine {
         approval: &ApprovalId,
         decision: ApprovalDecision,
     ) -> Option<Result<(), super::EngineError>> {
-        let mut pending = lock(&self.inner.handoffs);
-        let found = pending.get(approval)?;
+        let mut handoffs = lock(&self.inner.handoffs);
+        const GONE: &str = "This hand-off is no longer waiting.";
+        let Some(found) = handoffs.pending.get(approval) else {
+            return handoffs.closed.contains(approval).then(|| Err(GONE.into()));
+        };
         if found.thread != *thread {
             return Some(Err("unknown or already answered approval".into()));
+        }
+        if found.running.cancel_requested.load(Ordering::Acquire)
+            || found.running.done.load(Ordering::Acquire)
+        {
+            // The turn is over; the call is about to give up. Start nothing.
+            return Some(Err(GONE.into()));
         }
         if decision == ApprovalDecision::AllowForThread {
             return Some(Err("This approval can only be allowed once.".into()));
         }
-        let found = pending.remove(approval)?;
-        drop(pending);
+        let found = handoffs.pending.remove(approval)?;
+        drop(handoffs);
         let recorded = {
             let mut store = lock(&self.inner.store);
             store
@@ -426,7 +488,7 @@ impl Engine {
         if let Err(error) = recorded {
             return Some(Err(error.into()));
         }
-        // The call may have been cancelled meanwhile; then nobody is listening.
+        // The call may have stopped waiting meanwhile; then nobody is listening.
         let _ = found.answer.send(decision);
         Some(Ok(()))
     }
@@ -445,9 +507,14 @@ async fn handoff(shared: &Shared, arguments: &Value) -> Result<Value, String> {
     }
     let notes = argument(arguments, "context_notes");
     let target = AgentId::from(argument(arguments, "target_agent").to_owned());
-    let registered = engine
-        .registration(&target)
-        .map_err(|_| "Unknown target agent. Use \"claude-code\" or \"qwen-code\".")?;
+    let registered = engine.registration(&target).map_err(|_| {
+        let known: Vec<String> = inner
+            .agents
+            .iter()
+            .map(|a| String::from(a.id.clone()))
+            .collect();
+        format!("Unknown target agent. Use one of: {}.", known.join(", "))
+    })?;
     if !matches!(registered.adapter.availability().await, AgentStatus::Ready) {
         return Err(format!("{} is not available.", registered.label));
     }
@@ -460,6 +527,13 @@ async fn handoff(shared: &Shared, arguments: &Value) -> Result<Value, String> {
     let turn = lock(&shared.turn)
         .clone()
         .ok_or("A hand-off can only be requested while the thread's turn runs.")?;
+    if !lock(&inner.handoffs).active.insert(shared.thread.clone()) {
+        return Err("Another hand-off from this thread is already in progress.".into());
+    }
+    let _active = ActiveGuard {
+        inner: &inner,
+        thread: shared.thread.clone(),
+    };
     let (parent, caller) = {
         let store = lock(&inner.store);
         let parent = store
@@ -500,43 +574,53 @@ async fn handoff(shared: &Shared, arguments: &Value) -> Result<Value, String> {
         ],
     };
     let (answer, answered) = oneshot::channel();
-    let pending = PendingGuard {
+    let mut pending = PendingGuard {
         inner: &inner,
         id: id.clone(),
+        answered: false,
     };
-    lock(&inner.handoffs).insert(
+    lock(&inner.handoffs).pending.insert(
         id,
         PendingHandoff {
+            running: running.clone(),
             thread: shared.thread.clone(),
             turn: turn.clone(),
             request: request.clone(),
             answer,
         },
     );
-    let payloads = persist(
-        &inner,
-        &shared.thread,
-        &turn,
-        vec![NewEvent {
-            event: AgentEvent::ApprovalRequest {
-                request: request.clone(),
+    let mut events = vec![NewEvent {
+        event: AgentEvent::ApprovalRequest {
+            request: request.clone(),
+        },
+        raw: None,
+    }];
+    let waiting =
+        lock(&inner.store).update_thread_status(&shared.thread, ThreadStatus::AwaitingApproval);
+    if let Err(error) = waiting {
+        events.push(NewEvent {
+            event: AgentEvent::Error {
+                message: format!("Could not mark the thread as waiting for approval: {error}"),
             },
             raw: None,
-        }],
-    );
-    let _ = lock(&inner.store).update_thread_status(&shared.thread, ThreadStatus::AwaitingApproval);
+        });
+    }
+    let payloads = persist(&inner, &shared.thread, &turn, events);
     for payload in payloads {
         inner.sink.emit(payload);
     }
     let decision = tokio::select! {
+        // A cancel or an ended turn wins over an answer that arrives with it.
         biased;
-        answer = answered => answer.ok(),
         () = running.wait_cancelled() => None,
+        () = running.wait_ended() => None,
+        answer = answered => answer.ok(),
     };
+    pending.answered = decision.is_some();
     drop(pending);
     let Some(decision) = decision else {
         let _ = lock(&inner.store).record_approval(&turn, &request, ApprovalDecision::Deny);
-        return Err("The turn was cancelled before the hand-off was answered.".into());
+        return Err("The turn ended before the hand-off was answered.".into());
     };
     if decision == ApprovalDecision::Deny {
         return Err("The user declined the hand-off.".into());
@@ -579,8 +663,9 @@ async fn handoff(shared: &Shared, arguments: &Value) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let cancelled = tokio::select! {
         biased;
-        () = child_turn.wait_ended() => false,
         () = running.wait_cancelled() => true,
+        () = running.wait_ended() => true,
+        () = child_turn.wait_ended() => false,
     };
     if cancelled {
         let _ = engine.cancel_turn(&child).await;
