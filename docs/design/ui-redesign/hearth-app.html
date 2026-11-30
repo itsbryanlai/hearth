@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hearth</title>
+<link rel="stylesheet" href="hearth.css">
+</head>
+<body>
+<div class="app" data-od-id="app">
+  <aside class="sidebar" id="sidebar" data-od-id="sidebar" aria-label="Projects"></aside>
+  <main class="main" data-od-id="thread-view">
+    <header class="th-head" id="head" data-od-id="thread-header"></header>
+    <div id="banners"></div>
+    <div class="body">
+      <section class="conv">
+        <div class="transcript" id="transcript" data-od-id="transcript" tabindex="0" aria-label="Conversation"></div>
+        <div class="composer" data-od-id="composer">
+          <div class="c-card">
+            <textarea id="msg" rows="2" aria-label="Message"></textarea>
+            <div class="c-bar">
+              <div class="status" id="cstatus"></div>
+              <span class="hint" id="chint"></span>
+              <span id="csend"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <aside id="panel" data-od-id="side-panel" aria-label="Review"></aside>
+    </div>
+  </main>
+</div>
+<div id="layer"></div>
+<script src="hearth-data.js"></script>
+<script src="hearth.js"></script>
+</body>
+</html>

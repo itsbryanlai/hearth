@@ -1,0 +1,3 @@
+.composer { flex: none; border-top: 1px solid var(--border); padding: 8px 14px; display: flex; flex-direction: column; gap: 6px; }
+.composer textarea { width: 100%; resize: none; padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.composer-actions { display: flex; justify-content: flex-end; gap: 6px; }

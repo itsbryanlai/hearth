@@ -1,0 +1,13 @@
+.scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: oklch(0.18 0.003 100 / 0.38); }
+.dialog { width: min(520px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; border-radius: 16px; background: var(--surface); box-shadow: 0 0 0 1px var(--ring), var(--float); }
+.dialog.wide { width: min(680px, 100%); }
+.dialog header { flex: none; display: flex; align-items: center; padding: 18px 20px 6px; }
+.dialog header h2 { flex: 1; margin: 0; font: 500 22px/1.25 var(--serif); }
+.dialog .dbody { padding: 6px 20px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.dialog footer { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 18px; }
+.menu { position: relative; display: inline-block; }
+.pop { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; min-width: 200px; padding: 6px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--ring), var(--float); display: flex; flex-direction: column; }
+.pop button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.pop button:hover:not(:disabled) { background: var(--sand); }
+.pop .check { margin-left: auto; opacity: 0; }
+.pop button[aria-checked="true"] .check { opacity: 1; }

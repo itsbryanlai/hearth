@@ -1,0 +1,21 @@
+.changes { display: flex; flex-direction: column; width: 55%; min-width: 0; border-left: 1px solid var(--border); padding: 8px; gap: 8px; }
+.changes-header, .changes-view { display: flex; gap: 8px; align-items: center; }
+.changes-header button { margin-left: auto; }
+.changes-body { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.changes-files { width: 30%; min-width: 100px; overflow: auto; border-right: 1px solid var(--border); }
+.changes-file { position: absolute; top: 0; left: 0; width: 100%; height: 34px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.changes-file[aria-current] { background: var(--code-bg); }
+.changes-diff { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.diff-scroll { overflow: auto; flex: 1; min-height: 0; }
+.diff-row { position: absolute; top: 0; left: 0; width: 100%; height: 24px; display: flex; white-space: pre; font-family: var(--mono); }
+.diff-row > span { flex: 1; min-width: 0; }
+.diff-row.add, .diff-cell.add { margin-top: 0; }
+.diff-row.unified.add, .diff-cell.add { background: var(--add-bg); }
+.diff-row.unified.delete, .diff-cell.delete { background: var(--del-bg); }
+.diff-row.header { color: var(--muted); }
+.diff-row .diff-cell { flex: 1 1 0; width: 0; overflow-x: auto; overflow-y: hidden; }
+.diff-row .syntax-comment { color: var(--faint); font-style: italic; }
+.diff-row .syntax-string { color: var(--ok); }
+.diff-row .syntax-keyword { color: var(--accent); }
+.diff-row .syntax-number { color: var(--warn); }
+.diff-row .syntax-function { color: var(--fg-2); }
