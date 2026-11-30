@@ -3671,3 +3671,34 @@ async fn mcp_bridge_caps_connections_and_drops_idle_ones() {
     tokio::time::resume();
     engine.cancel_turn(&thread).await.unwrap();
 }
+
+// Fails if a long data-dir path leaves the session without local tools.
+#[tokio::test]
+async fn mcp_bridge_works_when_the_data_dir_path_is_too_long_for_a_socket() {
+    let mut w = world();
+    let data =
+        w.db.parent()
+            .unwrap()
+            .join("a-deeply-nested-data-folder-name-one")
+            .join("a-deeply-nested-data-folder-name-two");
+    std::fs::create_dir_all(&data).unwrap();
+    w.db = data.join("hearth.db");
+    let (engine, adapter, thread, _, mut rx) = mcp_thread(&w).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    let socket = socket_of(&spec);
+    assert!(
+        !socket.starts_with(&data),
+        "the socket stayed in the long data folder"
+    );
+    assert!(socket.as_os_str().len() <= 103);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+    let reply = ask_bridge(&spec, None, "thread_info").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+
+    engine.cancel_turn(&thread).await.unwrap();
+    until(&mut rx, is_end).await;
+    engine.shutdown().await;
+    assert!(!socket.exists());
+}

@@ -81,10 +81,85 @@ struct Shared {
     inner: Weak<Inner>,
 }
 
-/// Removes `*.sock` files left in `<data>/mcp` by a run that did not end cleanly.
+/// The longest socket path macOS accepts (`sun_path` is 104 bytes with the NUL).
+const MAX_SOCKET_PATH: usize = 103;
+
+/// The user's private temp folder (not the shared `/tmp`).
+fn user_temp_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        // `confstr(_CS_DARWIN_USER_TEMP_DIR)`: a per-user folder under /var/folders.
+        unsafe extern "C" {
+            fn confstr(name: i32, buf: *mut u8, len: usize) -> usize;
+        }
+        const CS_DARWIN_USER_TEMP_DIR: i32 = 65537;
+        let mut buf = [0u8; 1024];
+        // SAFETY: `buf` is valid for `buf.len()` writable bytes; confstr writes
+        // at most that many, NUL-terminated, and returns the length it needs.
+        let n = unsafe { confstr(CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr(), buf.len()) };
+        if n > 1
+            && n <= buf.len()
+            && let Ok(text) = std::str::from_utf8(&buf[..n - 1])
+        {
+            return PathBuf::from(text);
+        }
+    }
+    std::env::temp_dir()
+}
+
+/// Where sockets go when the data folder's path is too long for one.
+pub(super) fn fallback_root() -> PathBuf {
+    user_temp_dir().join("hearth-mcp")
+}
+
+/// One folder per data folder, so a sweep never touches another running Hearth.
+fn fallback_dir(data: &std::path::Path) -> PathBuf {
+    let hash = data
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    fallback_root().join(format!("{hash:016x}"))
+}
+
+/// Creates `dir` (and parents) mode 0700; refuses a symlink in its place.
+fn private_dir(dir: &std::path::Path) -> Result<(), &'static str> {
+    // A planted link would send the chmod below (and the socket) elsewhere.
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("the socket folder is a link.");
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|_| "the socket folder cannot be created.")
+}
+
+/// Makes the fallback socket folder and returns it as a guard root, so every
+/// access to a socket there goes through the file-access guard.
+pub(super) fn fallback_guard_root() -> Option<PathBuf> {
+    let root = fallback_root();
+    private_dir(&root).ok()?;
+    root.canonicalize().ok()
+}
+
+/// Removes `*.sock` files left by a run that did not end cleanly: in
+/// `<data>/mcp` and in this data folder's fallback folder.
 pub(super) fn remove_stale_sockets(data: &std::path::Path, home: &std::path::Path) {
-    let guard = FsGuard::new([data.to_path_buf()], home.to_path_buf());
-    let Ok(dir) = guard.try_check(&data.join("mcp")) else {
+    sweep(&data.join("mcp"), data, home);
+    if let Ok(canonical) = data.canonicalize()
+        && let Ok(root) = fallback_root().canonicalize()
+    {
+        sweep(&fallback_dir(&canonical), &root, home);
+    }
+}
+
+fn sweep(dir: &std::path::Path, root: &std::path::Path, home: &std::path::Path) {
+    let guard = FsGuard::new([root.to_path_buf()], home.to_path_buf());
+    let Ok(dir) = guard.try_check(dir) else {
         return;
     };
     let Ok(entries) = std::fs::read_dir(dir.as_path()) else {
@@ -118,24 +193,29 @@ impl Bridge {
             .clone()
             .ok_or("Hearth has no data folder.")?;
         let guard = FsGuard::new([parent.clone()], inner.home.clone());
-        let dir = guard
+        let data = guard
             .try_check(&parent)
             .map_err(|_| "the data folder is not allowed.")?
             .as_path()
-            .join("mcp");
-        // A planted link would send the chmod below (and the socket) elsewhere.
-        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err("the socket folder is a link.".into());
-        }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)))
-            .map_err(|_| "the socket folder cannot be created.")?;
+            .to_path_buf();
         let name = uuid::Uuid::new_v4().simple().to_string();
         // Short: a Unix socket path is limited to about 100 bytes.
-        let path = dir.join(format!("{}.sock", &name[..12]));
+        let file = format!("{}.sock", &name[..12]);
+        let mut dir = data.join("mcp");
+        if dir.join(&file).as_os_str().len() > MAX_SOCKET_PATH {
+            // Too long for a socket: use the user's private temp folder instead.
+            dir = fallback_dir(&data);
+        }
+        private_dir(&dir)?;
+        let dir = dir
+            .canonicalize()
+            .map_err(|_| "the socket folder cannot be created.")?;
+        let path = dir.join(file);
+        if path.as_os_str().len() > MAX_SOCKET_PATH {
+            return Err("the socket path is too long.".into());
+        }
+        // The data folder, or the fallback folder the engine registered as a root.
+        let guard = FsGuard::new([data, fallback_root()], inner.home.clone());
         let listener = UnixListener::bind(&path).map_err(|_| "the socket cannot be created.")?;
         let secured = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .is_ok()

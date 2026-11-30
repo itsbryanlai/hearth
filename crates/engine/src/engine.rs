@@ -315,6 +315,8 @@ impl Engine {
             bridge::remove_stale_sockets(parent, &config.home);
         }
         let mut roots = config.roots;
+        #[cfg(unix)]
+        roots.extend(bridge::fallback_guard_root());
         for project in store.list_projects()? {
             let project_path = PathBuf::from(&project.path);
             for thread in store.list_threads(&project.id)? {
