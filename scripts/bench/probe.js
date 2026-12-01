@@ -129,7 +129,7 @@
     for (const title of PLAIN) await openThread(title, () => true);
     await sleep(5000);
     await publish({ phase: "idle5" });
-    await sleep(3500); // the script samples memory inside this window
+    await sleep(12000); // the script takes three footprint samples, 2 s apart, inside this window
   }
 
   async function scroll() {

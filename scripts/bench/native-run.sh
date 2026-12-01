@@ -11,7 +11,7 @@
 # diff render (the first two are warm-ups, discarded); one more launch measures idle memory,
 # scroll, keystroke latency and the streamed frames.
 #
-# Gates (scripts/bench/native.json): cold start, thread open, diff render, idle memory. Reported
+# Gates (scripts/bench/native.json): cold start, thread open, diff render, idle memory (footprint). Reported
 # only: scroll fps, late stream frames, keystroke latency. Certified on a Mac with Instruments.
 #
 # Usage: scripts/bench/native-run.sh [out-dir]   (default: target/bench/native; results go to
@@ -119,6 +119,23 @@ await_report() {
   return 1
 }
 
+# webkit_pids: sorted pids of the launchd-parented WebKit helper processes on the machine.
+webkit_pids() {
+  ps -axo pid=,ppid=,command= | awk '/com\.apple\.WebKit\.(WebContent|Networking|GPU)/ && $2 == 1 {print $1}' | sort
+}
+
+# descendants <pid>: every child, grandchild and so on of a process, skipping the stub agent
+# (agent.sh / stream-stub.py) and anything under it: agent processes are excluded from the budget.
+descendants() {
+  local p c cmd
+  for c in $(pgrep -P "$1" || true); do
+    cmd=$(ps -o command= -p "$c" 2>/dev/null || true)
+    case "$cmd" in *agent.sh*|*stream-stub.py*) continue ;; esac
+    echo "$c"
+    descendants "$c"
+  done
+}
+
 stop_app() {
   kill "$app_pid" 2>/dev/null || true
   wait "$app_pid" 2>/dev/null || true
@@ -142,25 +159,57 @@ for n in $(seq 1 "$launches"); do
 done
 
 echo "== one long launch: idle memory, scroll, keystrokes, stream (${stream_seconds}s)"
+webkit_before=$(webkit_pids)
 launch extended
 # Memory is sampled while the probe sits idle (after it has opened five threads and said so).
 await_report idle5 90 > /dev/null || { stop_app; exit 1; }
-kb=$(ps -o rss= -p "$app_pid" | tr -d ' ')
-for child in $(pgrep -P "$app_pid" || true); do
-  kb=$((kb + $(ps -o rss= -p "$child" | tr -d ' ')))
+# Idle memory is the app's own footprint (phys_footprint, what Activity Monitor's Memory column
+# shows; RSS double-counts shared pages): the app, its children and the WebKit helper processes that
+# appeared between the snapshot taken just before launch and now. launchd parents those helpers, so
+# the set difference is what ties them to this app; if another WebKit app started in the same window
+# the sample is invalid. The summed RSS is kept as a report-only comparison. Agent processes (the stub
+# and anything it spawns) are excluded.
+webkit_after=$(webkit_pids)
+new_webkit=$(comm -13 <(echo "$webkit_before") <(echo "$webkit_after") | tr '\n' ' ')
+app_children=$(descendants "$app_pid")
+for kind in WebContent Networking GPU; do
+  n_kind=0
+  for web in $new_webkit; do
+    ps -o command= -p "$web" 2>/dev/null | grep -q "com\.apple\.WebKit\.$kind" && n_kind=$((n_kind + 1))
+  done
+  if [ "$n_kind" -gt 1 ]; then
+    echo "INVALID SAMPLE: $n_kind new WebKit $kind processes appeared; another WebKit app started during the launch window" >&2
+    stop_app; exit 1
+  fi
 done
-# WebKit's web content, network and GPU processes are launched by launchd rather than by the app;
-# on the runner nothing else uses WebKit, so every one of them belongs to the app.
-for web in $(ps -axo pid=,ppid=,command= | awk '/com\.apple\.WebKit\.(WebContent|Networking|GPU)/ && $2 == 1 {print $1}'); do
-  kb=$((kb + $(ps -o rss= -p "$web" | tr -d ' ')))
+counted="$app_pid $app_children $new_webkit"
+footprint_samples=""; rss_samples=""
+for sample in 1 2 3; do
+  fp_total=0; rss_kb=0
+  for pid in $counted; do
+    fp=$(footprint --noCategories -f bytes -p "$pid" 2>/dev/null | sed -n 's/^ *phys_footprint: \([0-9]*\) B.*/\1/p')
+    [ -n "$fp" ] || { echo "footprint gave nothing for pid $pid (exited, or not readable)" >&2; stop_app; exit 1; }
+    fp_total=$((fp_total + fp))
+    rss_kb=$((rss_kb + $(ps -o rss= -p "$pid" | tr -d ' ')))
+  done
+  footprint_samples="$footprint_samples $((fp_total / 1048576))"
+  rss_samples="$rss_samples $((rss_kb / 1024))"
+  echo "idle memory sample $sample: footprint $((fp_total / 1048576)) MB, rss $((rss_kb / 1024)) MB ($(echo $counted | wc -w | tr -d ' ') processes)"
+  [ "$sample" -lt 3 ] && sleep 2
 done
-rss_mb=$((kb / 1024))
+# The set must not have changed while sampling (a late WebKit process from elsewhere would be counted).
+webkit_end=$(webkit_pids)
+if [ "$(comm -13 <(echo "$webkit_before") <(echo "$webkit_end") | tr '\n' ' ')" != "$new_webkit" ]; then
+  echo "INVALID SAMPLE: the set of new WebKit processes changed while sampling" >&2
+  stop_app; exit 1
+fi
 done_json=$(await_report done $((150 + stream_seconds * 2))) || { stop_app; exit 1; }
 stop_app
 node -e '
   const d = JSON.parse(process.argv[1]);
-  console.log(JSON.stringify({ done: d, rss_mb: Number(process.argv[2]) }));
-' "$done_json" "$rss_mb" > "$out/extended.json"
+  const nums = (s) => s.trim().split(/\s+/).map(Number);
+  console.log(JSON.stringify({ done: d, footprint_mb: nums(process.argv[2]), rss_mb: nums(process.argv[3]) }));
+' "$done_json" "$footprint_samples" "$rss_samples" > "$out/extended.json"
 
 node "$root/scripts/bench/native-collect.mjs" "$out/core.jsonl" "$out/extended.json" > "$results"
 echo "== results ($results)"
