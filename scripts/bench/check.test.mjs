@@ -20,3 +20,11 @@ test("within tolerance passes and a missing metric fails", () => {
   assert.equal(run(109, 130).failed, false);
   assert.equal(check({}, baseline).failed, true);
 });
+
+// Fails if a budget-only metric (tolerance null) is compared with the baseline, or its budget is ignored.
+test("tolerance null checks the budget only", () => {
+  const only = { m: { ...baseline.m, tolerance: null } };
+  const at = (median) => check({ m: { metric: "m", median, p95: 999 } }, only).failed;
+  assert.equal(at(149), false);
+  assert.equal(at(151), true);
+});

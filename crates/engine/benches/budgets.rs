@@ -276,7 +276,7 @@ fn bench_diffs(rt: &tokio::runtime::Runtime) {
         w.shared.ended.notified().await;
     });
     let turn = e.review_turns(&thread).unwrap()[0].turn_id.clone();
-    harness::measure("diff.turn_5000_lines_ms", 2, 10, || {
+    harness::measure("diff.turn_5000_lines_ms", 2, 25, || {
         rt.block_on(async {
             let start = Instant::now();
             let files = e.turn_diff_files(&thread, &turn).await.unwrap().unwrap();
@@ -309,7 +309,7 @@ fn bench_diffs(rt: &tokio::runtime::Runtime) {
         .map(|i| format!("line {i} of the generated file\n"))
         .collect();
     std::fs::write(Path::new(&cwd).join("big.txt"), body).unwrap();
-    harness::measure("diff.worktree_5000_lines_ms", 2, 10, || {
+    harness::measure("diff.worktree_5000_lines_ms", 2, 25, || {
         rt.block_on(async {
             let start = Instant::now();
             let review = e

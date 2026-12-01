@@ -29,12 +29,13 @@ export function check(results, baseline, env = {}) {
       rows.push({ metric, status: "FAIL", note: "no result" });
       continue;
     }
+    const budgetOnly = base.tolerance === null;
     const tol = base.tolerance ?? 0.1;
     const stat = base.budget_stat ?? "median";
     const budget = env.CI && base.budget_ci != null ? base.budget_ci : base.budget;
     const reasons = [];
     if (now[stat] > budget) reasons.push(`${stat} over budget`);
-    for (const key of ["median", "p95"]) {
+    for (const key of budgetOnly ? [] : ["median", "p95"]) {
       if (now[key] > base[key] * (1 + tol)) reasons.push(`${key} regressed over ${tol * 100}%`);
     }
     rows.push({
