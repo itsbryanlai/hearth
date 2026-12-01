@@ -8,9 +8,9 @@ Rules for anyone (human or agent) changing Hearth. The design is in [docs/spec.m
 
 1. **No telemetry, analytics, crash reporting or usage pings.** No code for them, and no dependency that provides them.
 2. **Hearth's own processes make no network requests.** Rust core crates take no HTTP or WebSocket client crate. UI code uses no `fetch`, `XMLHttpRequest`, `WebSocket` or `EventSource`, and loads no remote origin. The webview CSP stays closed. Network traffic comes only from `claude`, `qwen`, `git` and `gh`, which the user runs and signs in to.
-3. **Never read agent credential or config files**: `~/.claude*`, `~/.qwen/`, `~/.codex/`, `~/.config/gh`, `~/.ssh`, keychains. All core file access goes through the file-access guard (an allowlist of project dirs, their worktrees and the Hearth data dir).
+3. **Never read agent credential or config files**: `~/.claude*`, `~/.qwen/`, `~/.codex/`, `~/.config/gh`, `~/.ssh`, keychains. All core file access goes through the file-access guard (an allowlist of project dirs, their worktrees, the Hearth data dir and the per-user MCP socket folder, for the socket only).
 4. **No identifiers.** No install ID, device ID, account ID or fingerprint is generated or stored.
-5. **All data is local** in the Hearth data dir and deletable from Settings. Diagnostics are exported only by the user, to a local file they see first.
+5. **All data is local** in the Hearth data dir and deletable from Settings, which deletes the data folder only: project folders and worktrees stay in place and are listed so the user can remove them. Diagnostics are exported only by the user, to a local file they see first.
 6. **Nothing is pushed, committed or opened** on a remote without an explicit user action.
 
 Banned dependencies (direct or transitive; CI fails on a match; the authoritative list is in `scripts/privacy-gates.sh`, keep this copy in sync): `posthog*`, `@sentry/*`, `sentry`, `segment`, `@segment/*`, `mixpanel*`, `amplitude*`, `@amplitude/*`, `@axiomhq/*`, `@datadog/*`, `dd-trace`, `@opentelemetry/exporter-*`, `logrocket`, `fullstory`, `bugsnag`, `rollbar`, `@vercel/analytics`; in Rust core crates also `reqwest`, `hyper` (client), `ureq`, `surf`, `isahc`, `sentry`.

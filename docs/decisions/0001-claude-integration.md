@@ -56,7 +56,7 @@ Fixtures (`fixtures/claude/*.jsonl`) are raw `claude` stdout, which is identical
 
 Every `init` event in the fixtures reports `apiKeySource: "ANTHROPIC_API_KEY"`, although the spike set no key variable. The spawned `claude` inherited one from the parent environment. When that variable is present the CLI authenticates with the key and bills the API, not the user's own `claude` login, so a Hearth that blindly inherits the environment can spend a key the user never meant it to use. This also conflicts with the spec's promise that Hearth only spawns the user's signed-in CLIs.
 
-Proposal for the maintainer (not decided): in M2, spawn the child with an explicit allowlist of variables, not the full inherited environment.
+Superseded by [ADR 0003](0003-child-process-environment.md); the passage below is history. Proposal for the maintainer (not decided): in M2, spawn the child with an explicit allowlist of variables, not the full inherited environment.
 
 - Pass: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_*`, `TERM`, `SSH_AUTH_SOCK` only if tools need it, and proxy and certificate variables (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) so corporate setups keep working.
 - Drop by default: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and other provider or credential variables, plus `NODE_OPTIONS`.
