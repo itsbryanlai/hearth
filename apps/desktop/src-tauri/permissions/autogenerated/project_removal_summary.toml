@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-removal-summary"
+description = "Enables the project_removal_summary command without any pre-configured scope."
+commands.allow = ["project_removal_summary"]
+
+[[permission]]
+identifier = "deny-project-removal-summary"
+description = "Denies the project_removal_summary command without any pre-configured scope."
+commands.deny = ["project_removal_summary"]

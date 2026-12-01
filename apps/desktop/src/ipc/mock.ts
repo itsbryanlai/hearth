@@ -144,6 +144,18 @@ export function createMockIpc(options: Options = {}): Ipc {
       projects.push(project);
       return project;
     },
+    projectRemovalSummary: async (projectId) => {
+      const project = projects.find((p) => p.id === projectId);
+      if (!project) throw new Error("unknown project");
+      const own = threads.filter((t) => t.projectId === projectId);
+      return { name: project.name, path: project.path, threadCount: own.length, worktrees: [] };
+    },
+    async removeProject(projectId) {
+      if (threads.some((t) => t.projectId === projectId && running.has(t.id))) throw new Error("Stop the running thread first.");
+      for (let i = threads.length - 1; i >= 0; i--) if (threads[i]?.projectId === projectId) threads.splice(i, 1);
+      const at = projects.findIndex((p) => p.id === projectId);
+      if (at >= 0) projects.splice(at, 1);
+    },
     listThreads: async (projectId) => threads.filter((t) => t.projectId === projectId),
     worktreeInfo: async () => ({ isGit: false, base: null, reason: null }),
     cleanupPath: async () => null,

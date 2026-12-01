@@ -7,7 +7,9 @@ import { NewThreadDialog } from "./dialogs/NewThreadDialog";
 import { SettingsDialog } from "./dialogs/SettingsDialog";
 import { UsageDialog } from "./dialogs/UsageDialog";
 import { AgentGlyph } from "./kit/AgentGlyph";
+import { RemoveProjectDialog } from "./dialogs/RemoveProjectDialog";
 import { Icon } from "./kit/Icon";
+import { Menu, MenuItem } from "./kit/Menu";
 
 /** Each hand-off sub-thread goes right after its parent; others keep their order. */
 function underParents(list: ThreadSummary[]): ThreadSummary[] {
@@ -20,7 +22,7 @@ function underParents(list: ThreadSummary[]): ThreadSummary[] {
 
 const STATUS_TEXT = { approval: "needs approval", running: "working", idle: "" } as const;
 
-type DialogState = { kind: "new"; projectId: string } | { kind: "usage" } | { kind: "settings" } | { kind: "project" } | null;
+type DialogState = { kind: "new"; projectId: string } | { kind: "usage" } | { kind: "settings" } | { kind: "project" } | { kind: "remove"; projectId: string } | null;
 
 export function Sidebar() {
   const projects = useApp((s) => s.projects);
@@ -61,6 +63,9 @@ export function Sidebar() {
                 <button type="button" className="btn ghost icon sm proj-add" aria-label={`New thread in ${p.name}`} disabled={agents.length === 0} onClick={() => setDialog({ kind: "new", projectId: p.id })}>
                   <Icon name="plus" />
                 </button>
+                <Menu className="btn ghost icon sm proj-add" trigger={<><Icon name="more" /><span className="sr">{`Actions for ${p.name}`}</span></>}>
+                  <MenuItem onSelect={() => setDialog({ kind: "remove", projectId: p.id })}>Remove from Hearth…</MenuItem>
+                </Menu>
               </div>
               {open ? (
                 list.length === 0 ? <p className="sb-empty">No threads yet</p> : (
@@ -107,6 +112,7 @@ export function Sidebar() {
       {dialog?.kind === "new" ? <NewThreadDialog projectId={dialog.projectId} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === "usage" ? <UsageDialog onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === "settings" ? <SettingsDialog onClose={() => setDialog(null)} /> : null}
+      {dialog?.kind === "remove" ? <RemoveProjectDialog projectId={dialog.projectId} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === "project" ? <AddProjectDialog onClose={() => setDialog(null)} /> : null}
     </nav>
   );

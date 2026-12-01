@@ -9,9 +9,9 @@ mod engine;
 
 pub use api::{
     AgentStatus, DataSummary, DeleteBranchOutcome, EngineError, EventSink, HandoffDraft,
-    InstalledAgent, Project, PullRequest, RemoveWorktreeOutcome, ReviewTurn, ShipDraft,
-    ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot, UsageRow,
-    WorktreeInfo, WorktreeReview,
+    InstalledAgent, Project, ProjectRemovalSummary, PullRequest, RemoveWorktreeOutcome, ReviewTurn,
+    ShipDraft, ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot,
+    UsageRow, WorktreeInfo, WorktreeReview,
 };
 pub use engine::{DiagnosticsConfig, Engine, EngineConfig, ShipConfig};
 

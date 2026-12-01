@@ -4483,3 +4483,46 @@ async fn delete_all_data_refuses_when_a_project_is_inside_the_data_folder() {
     assert!(s.data.join("hearth.db").exists());
     assert_eq!(engine.list_projects().unwrap().len(), 2);
 }
+
+// Fails if remove leaves the project, its threads or their rows behind (a
+// re-added folder would come back with the old threads), or touches the disk.
+#[tokio::test]
+async fn remove_project_deletes_records_and_leaves_the_disk() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    let project = engine.list_projects().unwrap().remove(0);
+    let summary = engine.project_removal_summary(&project.id).unwrap();
+    assert_eq!(summary.thread_count, 1);
+    assert_eq!(summary.worktrees, vec![s.worktree.to_string_lossy()]);
+    engine.remove_project(&project.id).await.unwrap();
+    assert!(engine.list_projects().unwrap().is_empty());
+    assert!(engine.list_threads(&project.id).unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(s.project.join("keep.txt")).unwrap(),
+        "project file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.worktree.join("keep.txt")).unwrap(),
+        "worktree file"
+    );
+    let fresh = engine.add_project(s.project.to_str().unwrap()).unwrap();
+    assert_ne!(fresh.id, project.id);
+    assert!(engine.list_threads(&fresh.id).unwrap().is_empty());
+    assert!(engine.data_summary().unwrap().worktrees.is_empty());
+}
+
+// Fails if remove deletes under a live turn, or changes anything when it refuses.
+#[tokio::test]
+async fn remove_project_refuses_while_a_turn_runs() {
+    let w = world();
+    let (engine, mut rx) = engine(&w, fixture("acp-approval-allowed.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    engine.send_message(&thread, say("go")).await.unwrap();
+    until(&mut rx, is_approval).await;
+    let project = engine.list_projects().unwrap().remove(0);
+    let err = engine.remove_project(&project.id).await.unwrap_err();
+    assert!(err.to_string().contains("Stop the running thread"), "{err}");
+    assert_eq!(engine.list_projects().unwrap().len(), 1);
+    assert_eq!(engine.list_threads(&project.id).unwrap().len(), 1);
+    engine.cancel_turn(&thread).await.unwrap();
+}

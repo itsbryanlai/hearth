@@ -84,6 +84,19 @@ fn add_project(engine: State<'_, Engine>, path: String) -> Result<Project, Strin
 }
 
 #[tauri::command]
+fn project_removal_summary(
+    engine: State<'_, Engine>,
+    project_id: ProjectId,
+) -> Result<hearth_engine::ProjectRemovalSummary, String> {
+    engine.project_removal_summary(&project_id).map_err(show)
+}
+
+#[tauri::command]
+async fn remove_project(engine: State<'_, Engine>, project_id: ProjectId) -> Result<(), String> {
+    engine.remove_project(&project_id).await.map_err(show)
+}
+
+#[tauri::command]
 fn list_threads(
     engine: State<'_, Engine>,
     project_id: ProjectId,
@@ -545,6 +558,8 @@ fn main() {
             diagnostics_preview,
             diagnostics_save,
             data_summary,
+            project_removal_summary,
+            remove_project,
             delete_all_data,
             list_projects,
             add_project,
