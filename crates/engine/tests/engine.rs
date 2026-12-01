@@ -4,9 +4,15 @@ use hearth_adapter_qwen::SpawnConfig;
 use hearth_engine::AgentStatus;
 use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{AgentLauncher, QwenAdapter};
-use hearth_engine::agents::{AgentAdapter, AgentFuture, McpServerSpec, OpenSession, Registration};
+use hearth_engine::agents::{
+    AgentAdapter, AgentFuture, AgentItem, AgentSession, AgentStream, McpServerSpec, OpenSession,
+    Registration, StreamItem,
+};
 use hearth_engine::{Engine, EngineConfig, EventSink, ThreadEventPayload};
-use hearth_protocol::{AgentEvent, AgentId, ApprovalDecision, StopReason, ThreadId, UserInput};
+use hearth_protocol::{
+    AgentEvent, AgentId, ApprovalDecision, ApprovalId, ApprovalRequest, StopReason, ThreadId,
+    UserInput,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -3726,4 +3732,239 @@ async fn mcp_bridge_works_when_the_data_dir_path_is_too_long_for_a_socket() {
     until(&mut rx, is_end).await;
     engine.shutdown().await;
     assert!(!socket.exists());
+}
+
+/// What a scripted drafting agent was asked and told.
+#[derive(Default)]
+struct DraftLog {
+    /// `(resume id, MCP offered)` of each session opened.
+    opened: std::sync::Mutex<Vec<(Option<String>, bool)>>,
+    prompts: std::sync::Mutex<Vec<String>>,
+    answers: std::sync::Mutex<Vec<ApprovalDecision>>,
+    prompted: Notify,
+}
+
+/// An agent whose every session replies with `events`, then ends or hangs.
+struct DraftAgent {
+    events: Vec<AgentEvent>,
+    hang: bool,
+    log: Arc<DraftLog>,
+}
+
+struct DraftSession {
+    events: Vec<AgentEvent>,
+    hang: bool,
+    log: Arc<DraftLog>,
+}
+
+struct DraftStream {
+    events: std::collections::VecDeque<AgentEvent>,
+    hang: bool,
+}
+
+impl AgentStream for DraftStream {
+    fn poll_next(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Option<StreamItem>> {
+        match self.events.pop_front() {
+            Some(event) => std::task::Poll::Ready(Some(StreamItem::Event(AgentItem {
+                event,
+                raw: serde_json::Value::Null,
+            }))),
+            None if self.hang => std::task::Poll::Pending,
+            None => std::task::Poll::Ready(None),
+        }
+    }
+}
+
+impl AgentAdapter for DraftAgent {
+    fn availability(&self) -> AgentFuture<'_, AgentStatus> {
+        Box::pin(async { AgentStatus::Ready })
+    }
+
+    fn open_session<'a>(
+        &'a self,
+        _cwd: &'a Path,
+        resume_id: Option<&'a str>,
+        _passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
+    ) -> AgentFuture<'a, Result<OpenSession, String>> {
+        self.log
+            .opened
+            .lock()
+            .unwrap()
+            .push((resume_id.map(str::to_owned), mcp.is_some()));
+        Box::pin(async move {
+            Ok(OpenSession {
+                session: Arc::new(DraftSession {
+                    events: self.events.clone(),
+                    hang: self.hang,
+                    log: self.log.clone(),
+                }),
+                external_id: None,
+                model: None,
+            })
+        })
+    }
+}
+
+impl AgentSession for DraftSession {
+    fn prompt(&self, input: UserInput) -> AgentFuture<'_, Result<Box<dyn AgentStream>, String>> {
+        let UserInput::Text { text } = input;
+        self.log.prompts.lock().unwrap().push(text);
+        self.log.prompted.notify_one();
+        let stream = DraftStream {
+            events: self.events.clone().into(),
+            hang: self.hang,
+        };
+        Box::pin(async move { Ok(Box::new(stream) as Box<dyn AgentStream>) })
+    }
+
+    fn turn_completed(&self) {}
+
+    fn answer_approval<'a>(
+        &'a self,
+        _request: &'a ApprovalRequest,
+        decision: ApprovalDecision,
+    ) -> AgentFuture<'a, Result<(), String>> {
+        self.log.answers.lock().unwrap().push(decision);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel(&self) -> AgentFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn reply(text: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::TextDelta { text: text.into() },
+        AgentEvent::TurnEnd {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]
+}
+
+/// A git project with one extra commit and one staged change, and a thread whose agent is `agent`.
+async fn draft_world(
+    w: &World,
+    events: Vec<AgentEvent>,
+    hang: bool,
+) -> (Engine, ThreadId, Arc<DraftLog>) {
+    init_git(w);
+    configure_git_user(w);
+    std::fs::write(w.project.join("tracked"), "second").unwrap();
+    git_in(&w.project, &["commit", "-qam", "feat: second"]);
+    std::fs::write(w.project.join("tracked"), "staged edit").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    let log = Arc::new(DraftLog::default());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![Registration {
+                id: AgentId::QwenCode,
+                label: "Qwen Code",
+                adapter: Arc::new(DraftAgent {
+                    events,
+                    hang,
+                    log: log.clone(),
+                }),
+            }],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    let thread = thread_of(&engine, w).await;
+    (engine, thread, log)
+}
+
+// Fails if fences, quotes or blank lines leak into the subject or body, or the two kinds do not both draft.
+#[tokio::test]
+async fn ship_drafts_split_the_agents_reply_into_subject_and_body() {
+    for (pull_request, reply_text) in [
+        (
+            false,
+            "```\nfix(core): stop losing edits\n\nThe save path dropped the last write.\n```\n",
+        ),
+        (true, "\"feat: ship drafts\n\nAgents now draft the text.\""),
+    ] {
+        let w = world();
+        let (engine, thread, _) = draft_world(&w, reply(reply_text), false).await;
+        let draft = if pull_request {
+            engine.draft_pull_request(&thread).await
+        } else {
+            engine.draft_commit_message(&thread).await
+        }
+        .unwrap();
+        let expected = if pull_request {
+            ("feat: ship drafts", "Agents now draft the text.")
+        } else {
+            (
+                "fix(core): stop losing edits",
+                "The save path dropped the last write.",
+            )
+        };
+        assert_eq!((draft.title.as_str(), draft.body.as_str()), expected);
+    }
+}
+
+// Fails if a draft is written into the thread's transcript or reuses the thread's own session.
+#[tokio::test]
+async fn ship_draft_leaves_no_turns_and_opens_a_fresh_session_without_mcp() {
+    let w = world();
+    let (engine, thread, log) = draft_world(&w, reply("chore: x"), false).await;
+    engine.draft_commit_message(&thread).await.unwrap();
+    assert!(engine.load_thread(&thread).unwrap().turns.is_empty());
+    assert_eq!(*log.opened.lock().unwrap(), vec![(None, false)]);
+}
+
+// Fails if a tool permission asked for during a draft is allowed.
+#[tokio::test]
+async fn ship_draft_denies_every_permission_request() {
+    let w = world();
+    let mut events = vec![AgentEvent::ApprovalRequest {
+        request: ApprovalRequest {
+            id: ApprovalId("a1".into()),
+            tool: "Bash".into(),
+            title: "Run".into(),
+            detail: "ls".into(),
+            options: vec![],
+        },
+    }];
+    events.extend(reply("chore: x"));
+    let (engine, thread, log) = draft_world(&w, events, false).await;
+    engine.draft_commit_message(&thread).await.unwrap();
+    assert_eq!(*log.answers.lock().unwrap(), vec![ApprovalDecision::Deny]);
+}
+
+// Fails if the staged patch is sent to the agent without a bound.
+#[tokio::test]
+async fn ship_draft_truncates_a_huge_staged_patch() {
+    let w = world();
+    let (engine, thread, log) = draft_world(&w, reply("chore: x"), false).await;
+    std::fs::write(w.project.join("tracked"), "line\n".repeat(20_000)).unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    engine.draft_commit_message(&thread).await.unwrap();
+    let prompt = log.prompts.lock().unwrap()[0].clone();
+    assert!(prompt.contains("[diff truncated]"));
+    assert!(prompt.len() < 28 * 1024, "{} bytes", prompt.len());
+}
+
+// Fails if a second draft may start while one runs, or Stop does not end the first.
+#[tokio::test]
+async fn ship_draft_allows_one_at_a_time_and_stops_on_request() {
+    let w = world();
+    let (engine, thread, log) = draft_world(&w, vec![], true).await;
+    let first = tokio::spawn({
+        let engine = engine.clone();
+        let thread = thread.clone();
+        async move { engine.draft_commit_message(&thread).await }
+    });
+    log.prompted.notified().await;
+    let second = engine.draft_pull_request(&thread).await.unwrap_err();
+    assert!(second.to_string().contains("already in progress"));
+    engine.cancel_ship_draft(&thread);
+    let stopped = first.await.unwrap().unwrap_err();
+    assert!(stopped.to_string().contains("stopped"));
 }

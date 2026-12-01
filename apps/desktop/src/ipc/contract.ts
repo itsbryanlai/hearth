@@ -99,6 +99,8 @@ export interface CommitResult { branch: string; id: string; hooksChanged: boolea
 export interface PushReview { commit: string; files: StagedReview["files"] }
 export interface PushResult { remote: string; branch: string; head: string }
 export interface PrDraft { title: string; body: string }
+/** A subject line and body an agent drafted for a commit or a pull request. */
+export interface ShipDraft { title: string; body: string }
 export interface PullRequest { url: string; created: boolean }
 
 export interface Ipc {
@@ -132,6 +134,12 @@ export interface Ipc {
   confirmPushReview(threadId: ThreadId, commit: string): Promise<void>;
   pushBranch(threadId: ThreadId): Promise<PushResult>;
   prDraft(threadId: ThreadId): Promise<PrDraft>;
+  /** Asks the thread's agent (a disposable session, nothing stored) to draft the message for the staged changes. */
+  draftCommitMessage(threadId: ThreadId): Promise<ShipDraft>;
+  /** Asks the thread's agent to draft the pull request title and description. */
+  draftPullRequest(threadId: ThreadId): Promise<ShipDraft>;
+  /** Stops the draft in flight for the thread, if any. */
+  cancelShipDraft(threadId: ThreadId): Promise<void>;
   /** Reuses the branch's pull request or creates one, then shows it in the browser. */
   openPr(threadId: ThreadId, title: string, body: string): Promise<PullRequest>;
   listThreadModels(threadId: ThreadId): Promise<ThreadModels>;

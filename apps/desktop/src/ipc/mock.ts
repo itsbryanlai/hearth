@@ -212,6 +212,15 @@ export function createMockIpc(options: Options = {}): Ipc {
     async prDraft() {
       return { title: "", body: "" };
     },
+    async draftCommitMessage() {
+      await Promise.resolve();
+      return { title: "chore: demo commit message", body: "A canned draft; the demo has no agent." };
+    },
+    async draftPullRequest() {
+      await Promise.resolve();
+      return { title: "chore: demo pull request", body: "A canned draft; the demo has no agent." };
+    },
+    async cancelShipDraft() {},
     async openPr() {
       throw new Error("The demo cannot open a pull request.");
     },
