@@ -39,7 +39,7 @@ function Main({ onClose, onDelete }: { onClose: () => void; onDelete: () => void
       <section className="dlg-section" aria-label="Diagnostics">
         <h3>Diagnostics</h3>
         <p className="dlg-lead">
-          Writes a report of versions, counts and recent errors to a file on this Mac. Paths and tokens are replaced; prompts, replies and file names are never included. You see it before you save it, and Hearth never uploads it.
+          The report holds versions, agent status, counts, setting names and when turns failed; no prompts, replies, file names, paths or error text. You see it before you save it, it is written to a file on this Mac, and Hearth never uploads it.
         </p>
         <div className="dlg-row">
           <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => { setSaved(""); setReport(await diagnosticsPreview()); })}>Preview</button>

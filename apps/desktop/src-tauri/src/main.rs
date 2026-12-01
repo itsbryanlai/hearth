@@ -57,10 +57,13 @@ async fn data_summary(engine: State<'_, Engine>) -> Result<DataSummary, String> 
         .map_err(show)
 }
 
-/// Removes Hearth's data folder, then quits; the next launch starts empty.
+/// Removes Hearth's data folder, then quits; the next launch starts empty. A
+/// refusal (nothing changed) is shown; once the checks passed the app quits
+/// whether or not the removal finished, and the next launch starts from what is left.
 #[tauri::command]
 async fn delete_all_data(app: tauri::AppHandle, engine: State<'_, Engine>) -> Result<(), String> {
-    engine.delete_all_data().await.map_err(show)?;
+    engine.check_delete_all_data().map_err(show)?;
+    let _ = engine.delete_all_data().await;
     app.exit(0);
     Ok(())
 }
