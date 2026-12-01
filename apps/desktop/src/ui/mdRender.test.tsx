@@ -2,6 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { BlockView } from "./Blocks";
 import { LONG_SEGMENT, Markdown } from "./Markdown";
+import * as parser from "./mdParser";
 
 afterEach(() => {
   cleanup();
@@ -98,4 +99,17 @@ test("a streaming block over 16 KB stays plain text and starts no worker", () =>
   const c = view("**bold** " + "x".repeat(LONG_SEGMENT), true);
   expect(made).not.toHaveBeenCalled();
   expect(c.querySelector("strong")).toBeNull();
+});
+
+// Fails if a finished text block that scrolls out and back in is split and parsed again.
+test("a remounted finished text block is not re-parsed", () => {
+  const split = vi.spyOn(parser, "splitSegments");
+  const text = "remount me\n\nsecond **segment**";
+  view(text).ownerDocument.body.innerHTML = "";
+  cleanup();
+  const calls = split.mock.calls.length;
+  const c = view(text);
+  expect(c.querySelector("strong")?.textContent).toBe("segment");
+  expect(split.mock.calls.length).toBe(calls);
+  split.mockRestore();
 });

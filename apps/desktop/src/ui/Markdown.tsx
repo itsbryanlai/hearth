@@ -5,6 +5,19 @@ import { parseMarkdown, splitSegments, type Inline, type MdNode } from "./mdPars
 export const LONG_SEGMENT = 16 * 1024;
 
 const segmentCache = new Map<string, MdNode[]>();
+/** Finished text, split and parsed: a row that scrolls back into view renders without parsing. */
+const finishedCache = new Map<string, MdNode[][]>();
+
+function parseFinished(text: string, segments: string[]): MdNode[][] {
+  let parsed = finishedCache.get(text);
+  if (!parsed) {
+    // Drop the oldest entry (Map keeps insertion order), not the whole cache.
+    if (finishedCache.size >= 1500) finishedCache.delete(finishedCache.keys().next().value as string);
+    parsed = segments.map((seg) => parseSegment(seg, true));
+    finishedCache.set(text, parsed);
+  }
+  return parsed;
+}
 const workerCache = new Map<string, MdNode[]>();
 
 /** Finished (non-tail) segments are frozen: parsed once, keyed by their text. */
@@ -52,11 +65,18 @@ function useWorkerParse(text: string, enabled: boolean): MdNode[] | undefined {
   return cached ?? (done?.text === text ? done.nodes : undefined);
 }
 
-export function Markdown({ text, streaming }: { text: string; streaming: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming }: { text: string; streaming: boolean }) {
+  const cached = streaming ? undefined : finishedCache.get(text);
+  if (cached) return <>{cached.map((nodes, i) => <Nodes key={i} nodes={nodes} />)}</>;
+  return <MarkdownBody text={text} streaming={streaming} />;
+});
+
+function MarkdownBody({ text, streaming }: { text: string; streaming: boolean }) {
   const segments = splitSegments(text);
   const long = segments.some((s) => s.length > LONG_SEGMENT);
   const parsed = useWorkerParse(text, long && !streaming);
   if (long) return parsed ? <Nodes nodes={parsed} /> : <div className="md-plain">{text}</div>;
+  if (!streaming) return <>{parseFinished(text, segments).map((nodes, i) => <Nodes key={i} nodes={nodes} />)}</>;
   const lastIndex = segments.length - 1;
   return (
     <>

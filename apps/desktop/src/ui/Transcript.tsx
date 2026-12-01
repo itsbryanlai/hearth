@@ -1,5 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import type { ApprovalDecision } from "@hearth/protocol";
 import { useApp } from "../state/context";
 import { emptyTranscript, type Block } from "../state/transcript";
 import { BlockView } from "./Blocks";
@@ -20,6 +21,53 @@ function annotate(blocks: Block[]): { group: string; turnIndex: number }[] {
   });
 }
 
+/** A guess at a block's height so unmeasured rows (and the scrollbar) land near the truth. */
+function estimate(b: Block | undefined): number {
+  switch (b?.kind) {
+    case "text":
+      return 16 + 22 * Math.max(1, Math.ceil(b.text.length / 85));
+    case "user":
+      return 16 + 20 + 22 * Math.max(1, Math.ceil(b.text.length / 70));
+    case "approval":
+      return 130;
+    case "error":
+      return 56;
+    default:
+      return 40;
+  }
+}
+
+/**
+ * One virtual row. Memoized so a scroll tick, which re-renders the list, leaves rows that stay on
+ * screen alone: only rows entering the window render (and parse) anything.
+ */
+const Row = memo(function Row({
+  block, index, start, group, turnIndex, threadId, remembersApprovals, streaming, onAnswer, measure,
+}: {
+  block: Block;
+  index: number;
+  start: number;
+  group: string;
+  turnIndex: number;
+  threadId: string;
+  remembersApprovals: boolean;
+  streaming: boolean;
+  onAnswer: (id: string, d: ApprovalDecision) => void;
+  measure: (el: HTMLElement | null) => void;
+}) {
+  return (
+    <div
+      ref={measure}
+      data-index={index}
+      className="row"
+      data-group={group || undefined}
+      style={{ transform: `translateY(${start}px)` }}
+    >
+      <BlockView block={block} threadId={threadId} turnIndex={turnIndex} remembersApprovals={remembersApprovals} streaming={streaming} onAnswer={onAnswer} />
+    </div>
+  );
+});
+
 export function TranscriptView({ threadId, remembersApprovals }: {
   threadId: string;
   remembersApprovals: boolean;
@@ -29,6 +77,7 @@ export function TranscriptView({ threadId, remembersApprovals }: {
   const { blocks } = transcript;
   const thread = useApp((s) => Object.values(s.threads).flat().find((t) => t.id === threadId));
   const agentLabel = useApp((s) => s.agents.find((a) => a.id === thread?.agent)?.label ?? thread?.agent ?? "the agent");
+  const onAnswer = useCallback((id: string, d: ApprovalDecision) => void answer(id, d), [answer]);
   const notes = useMemo(() => annotate(blocks), [blocks]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -38,8 +87,8 @@ export function TranscriptView({ threadId, remembersApprovals }: {
   const virtualizer = useVirtualizer({
     count: blocks.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 64,
-    overscan: 6,
+    estimateSize: (i) => estimate(blocks[i]),
+    overscan: 4,
     getItemKey: (i) => blocks[i]?.id ?? i,
   });
 
@@ -83,16 +132,19 @@ export function TranscriptView({ threadId, remembersApprovals }: {
           const block = blocks[row.index];
           if (!block) return null;
           return (
-            <div
+            <Row
               key={row.key}
-              ref={virtualizer.measureElement}
-              data-index={row.index}
-              className="row"
-              data-group={notes[row.index]?.group || undefined}
-              style={{ transform: `translateY(${row.start}px)` }}
-            >
-              <BlockView block={block} threadId={threadId} turnIndex={notes[row.index]?.turnIndex ?? -1} remembersApprovals={remembersApprovals} streaming={transcript.running && row.index === blocks.length - 1} onAnswer={(id, d) => void answer(id, d)} />
-            </div>
+              block={block}
+              index={row.index}
+              start={row.start}
+              group={notes[row.index]?.group ?? ""}
+              turnIndex={notes[row.index]?.turnIndex ?? -1}
+              threadId={threadId}
+              remembersApprovals={remembersApprovals}
+              streaming={transcript.running && row.index === blocks.length - 1}
+              onAnswer={onAnswer}
+              measure={virtualizer.measureElement}
+            />
           );
         })}
       </div>
