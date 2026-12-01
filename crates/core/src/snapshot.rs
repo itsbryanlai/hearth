@@ -70,7 +70,7 @@ impl PrivateGit {
     }
 
     fn git(&self, args: &[OsString], input: &mut dyn Read) -> Result<Vec<u8>, String> {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(crate::git::program());
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("GIT_CONFIG_NOSYSTEM", "1")
