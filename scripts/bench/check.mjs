@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+// Compares benchmark results with budgets and a stored baseline.
+//   node scripts/bench/check.mjs <results.jsonl> <baseline.json>
+// Prints a markdown table; exits 1 if any metric is over its budget, more than its tolerance
+// (default 10%) worse than the baseline in median or p95, or missing from the results.
+//
+// Baseline shape: { "<metric>": { unit, median, p95, budget, budget_stat?, budget_ci?, tolerance?, runner? } }
+// `budget_stat` is the statistic the budget limits ("median" by default). `budget_ci` replaces
+// `budget` when the CI environment variable is set.
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+export function parseResults(text) {
+  const out = {};
+  for (const line of text.split("\n")) {
+    if (line.trim()) {
+      const row = JSON.parse(line);
+      out[row.metric] = row;
+    }
+  }
+  return out;
+}
+
+export function check(results, baseline, env = {}) {
+  const rows = [];
+  for (const [metric, base] of Object.entries(baseline)) {
+    const now = results[metric];
+    if (!now) {
+      rows.push({ metric, status: "FAIL", note: "no result" });
+      continue;
+    }
+    const tol = base.tolerance ?? 0.1;
+    const stat = base.budget_stat ?? "median";
+    const budget = env.CI && base.budget_ci != null ? base.budget_ci : base.budget;
+    const reasons = [];
+    if (now[stat] > budget) reasons.push(`${stat} over budget`);
+    for (const key of ["median", "p95"]) {
+      if (now[key] > base[key] * (1 + tol)) reasons.push(`${key} regressed over ${tol * 100}%`);
+    }
+    rows.push({
+      metric,
+      unit: base.unit,
+      budget: `${budget} (${stat})`,
+      baseline: `${base.median} / ${base.p95}`,
+      now: `${now.median} / ${now.p95}`,
+      delta: `${pct(now.median, base.median)} / ${pct(now.p95, base.p95)}`,
+      status: reasons.length ? "FAIL" : "ok",
+      note: reasons.join("; "),
+    });
+  }
+  return { rows, failed: rows.some((r) => r.status === "FAIL") };
+}
+
+function pct(now, base) {
+  const d = ((now - base) / base) * 100;
+  return `${d >= 0 ? "+" : ""}${d.toFixed(1)}%`;
+}
+
+export function table(rows) {
+  const head = "| metric | unit | budget | baseline (median / p95) | now (median / p95) | delta | status |";
+  const sep = "|---|---|---|---|---|---|---|";
+  const body = rows.map(
+    (r) =>
+      `| ${r.metric} | ${r.unit ?? ""} | ${r.budget ?? ""} | ${r.baseline ?? ""} | ${r.now ?? ""} | ${r.delta ?? ""} | ${r.status}${r.note ? ` (${r.note})` : ""} |`,
+  );
+  return [head, sep, ...body].join("\n");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [resultsPath, baselinePath] = process.argv.slice(2);
+  if (!resultsPath || !baselinePath) {
+    console.error("usage: check.mjs <results.jsonl> <baseline.json>");
+    process.exit(2);
+  }
+  const { rows, failed } = check(
+    parseResults(readFileSync(resultsPath, "utf8")),
+    JSON.parse(readFileSync(baselinePath, "utf8")),
+    process.env,
+  );
+  console.log(table(rows));
+  process.exit(failed ? 1 : 0);
+}

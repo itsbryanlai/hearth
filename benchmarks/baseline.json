@@ -1,0 +1,38 @@
+{
+  "store.load_thread_2000_turns_ms": {
+    "unit": "ms",
+    "median": 11.352,
+    "p95": 22.11,
+    "budget": 150,
+    "budget_stat": "median",
+    "tolerance": 0.5,
+    "runner": "local-arm64"
+  },
+  "diff.turn_5000_lines_ms": {
+    "unit": "ms",
+    "median": 75.192,
+    "p95": 81.117,
+    "budget": 200,
+    "budget_stat": "median",
+    "tolerance": 0.3,
+    "runner": "local-arm64"
+  },
+  "diff.worktree_5000_lines_ms": {
+    "unit": "ms",
+    "median": 169.666,
+    "p95": 322.625,
+    "budget": 200,
+    "budget_stat": "median",
+    "tolerance": 0.5,
+    "runner": "local-arm64"
+  },
+  "engine.stream_200tps_event_latency_ms": {
+    "unit": "ms",
+    "median": 11.281,
+    "p95": 18.905,
+    "budget": 30,
+    "budget_stat": "p95",
+    "tolerance": 0.5,
+    "runner": "local-arm64"
+  }
+}
