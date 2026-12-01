@@ -3188,6 +3188,19 @@ async fn mcp_socket_is_private_and_removed_when_the_session_ends() {
     assert!(!second.exists(), "socket left after the engine shut down");
 }
 
+// Fails if the config file an adapter wrote for the session (it holds the token) outlives it.
+#[tokio::test]
+async fn mcp_config_file_is_removed_when_the_session_ends() {
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) = mcp_thread(&w).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    std::fs::write(&spec.config_path, "{}").unwrap();
+    engine.cancel_turn(&thread).await.unwrap();
+    until(&mut rx, is_end).await;
+    engine.archive_thread(&thread).await.unwrap();
+    assert!(!spec.config_path.exists());
+}
+
 // Fails if an agent's thread_info call cancels an open Changes review.
 #[tokio::test]
 async fn mcp_thread_info_leaves_an_open_changes_review_alone() {

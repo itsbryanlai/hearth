@@ -36,15 +36,14 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)?;
     file.write_all(text.as_bytes())
 }
 
 /// A local stdio MCP server to hand the agent for this session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct McpServer {
     pub name: String,
     pub command: String,
@@ -525,5 +524,19 @@ async fn write_stdin(
         if failed {
             break;
         }
+    }
+}
+
+/// Env values can hold the session token, so they never print.
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<_> = self.env.iter().map(|(k, _)| (k, "<redacted>")).collect();
+        f.debug_struct("McpServer")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &names)
+            .field("config_path", &self.config_path)
+            .finish()
     }
 }

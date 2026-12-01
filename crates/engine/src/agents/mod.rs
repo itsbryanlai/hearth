@@ -54,7 +54,7 @@ pub struct OpenSession {
 pub const HEARTH_MCP_TOOLS: [&str; 2] = ["handoff", "thread_info"];
 
 /// A local stdio MCP server the agent is told about for one session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct McpServerSpec {
     pub name: String,
     pub command: String,
@@ -159,4 +159,18 @@ fn run_limited(cmd: Command, limit: Duration) -> Option<String> {
         }
         String::from_utf8(output.stdout).ok()
     })
+}
+
+/// Env values can hold the session token, so they never print.
+impl std::fmt::Debug for McpServerSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<_> = self.env.iter().map(|(k, _)| (k, "<redacted>")).collect();
+        f.debug_struct("McpServerSpec")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &names)
+            .field("config_path", &self.config_path)
+            .finish()
+    }
 }

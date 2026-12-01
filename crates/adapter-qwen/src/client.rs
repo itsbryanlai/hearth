@@ -21,7 +21,7 @@ use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 const MODEL_PERSIST_KEY: &str = "qwen.session.modelPersistDefault";
 
 /// A local stdio MCP server to hand the agent for this session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct McpServer {
     pub name: String,
     pub command: String,
@@ -617,5 +617,18 @@ impl Stream for AdapterStream {
     type Item = AdapterItem;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<AdapterItem>> {
         self.rx.poll_recv(cx)
+    }
+}
+
+/// Env values can hold the session token, so they never print.
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<_> = self.env.iter().map(|(k, _)| (k, "<redacted>")).collect();
+        f.debug_struct("McpServer")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &names)
+            .finish()
     }
 }
