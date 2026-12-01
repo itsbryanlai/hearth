@@ -78,11 +78,11 @@ impl From<&str> for CommitError {
 /// process; any surprise falls back to the PATH name `git`.
 pub fn program() -> &'static OsStr {
     static PROGRAM: std::sync::OnceLock<OsString> = std::sync::OnceLock::new();
-    PROGRAM.get_or_init(|| {
+    let resolved = PROGRAM.get_or_init(|| {
         resolve_program(
             cfg!(target_os = "macos"),
             std::env::var_os("PATH").as_deref(),
-            |path| path.is_file(),
+            file_mode,
             || {
                 let out = Command::new(SHIM)
                     .env_clear()
@@ -96,7 +96,19 @@ pub fn program() -> &'static OsStr {
                     .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
             },
         )
-    })
+    });
+    // A toolchain switched or removed mid-session: use the PATH name for this call.
+    if resolved != "git" && file_mode(Path::new(resolved)).is_none_or(|mode| mode & 0o111 == 0) {
+        return OsStr::new("git");
+    }
+    resolved
+}
+
+/// The permission bits of a regular file (symlinks followed), or `None`.
+fn file_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(path).ok()?;
+    meta.is_file().then(|| meta.permissions().mode())
 }
 
 const SHIM: &str = "/usr/bin/git";
@@ -104,7 +116,7 @@ const SHIM: &str = "/usr/bin/git";
 fn resolve_program(
     macos: bool,
     path: Option<&OsStr>,
-    is_file: impl Fn(&Path) -> bool,
+    file_mode: impl Fn(&Path) -> Option<u32>,
     exec_path: impl FnOnce() -> Option<String>,
 ) -> OsString {
     let fallback = OsString::from("git");
@@ -113,19 +125,25 @@ fn resolve_program(
     }
     let first = std::env::split_paths(path.unwrap_or_default())
         .map(|dir| dir.join("git"))
-        .find(|candidate| is_file(candidate));
+        .find(|candidate| file_mode(candidate).is_some());
     if first.as_deref() != Some(Path::new(SHIM)) {
         return fallback;
     }
     let Some(exec) = exec_path() else {
         return fallback;
     };
-    match Path::new(&exec)
+    let exec = Path::new(&exec);
+    if !exec.is_absolute() {
+        return fallback;
+    }
+    match exec
         .parent()
         .and_then(Path::parent)
         .map(|prefix| prefix.join("bin/git"))
     {
-        Some(real) if is_file(&real) => real.into_os_string(),
+        Some(real) if file_mode(&real).is_some_and(|mode| mode & 0o111 != 0) => {
+            real.into_os_string()
+        }
         _ => fallback,
     }
 }
@@ -939,48 +957,62 @@ pub fn delete_worktree_branch(
 mod program_tests {
     use super::*;
 
-    // Fails if the shim is bypassed when it is not the first git, or if a missing
-    // real binary does not fall back to plain `git`.
+    // Fails if the shim is bypassed when it is not the first git, or if a missing,
+    // non-executable or relative-path answer is not rejected in favour of plain `git`.
     #[test]
     fn resolves_the_real_git_only_behind_the_macos_shim() {
-        let real = "/Library/Developer/CommandLineTools/usr/bin/git";
-        // (macos, PATH, existing files, exec-path answer, expected)
-        type Case<'a> = (bool, &'a str, &'a [&'a str], Option<&'a str>, &'a str);
-        let cases: [Case<'_>; 6] = [
+        const REAL: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
+        const EXEC: &str = "/Library/Developer/CommandLineTools/usr/libexec/git-core";
+        type Files<'a> = &'a [(&'a str, u32)];
+        // (macos, PATH, files with modes, exec-path answer, expected)
+        type Case<'a> = (bool, &'a str, Files<'a>, Option<&'a str>, &'a str);
+        let cases: [Case<'_>; 8] = [
             (
                 true,
                 "/usr/bin:/bin",
-                &[SHIM, real],
-                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
-                real,
+                &[(SHIM, 0o755), (REAL, 0o755)],
+                Some(EXEC),
+                REAL,
             ),
             (
                 true,
                 "/opt/homebrew/bin:/usr/bin",
-                &["/opt/homebrew/bin/git", SHIM, real],
-                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                &[
+                    ("/opt/homebrew/bin/git", 0o755),
+                    (SHIM, 0o755),
+                    (REAL, 0o755),
+                ],
+                Some(EXEC),
                 "git",
             ),
+            (true, "/usr/bin", &[(SHIM, 0o755)], Some(EXEC), "git"),
             (
                 true,
                 "/usr/bin",
-                &[SHIM],
-                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                &[(SHIM, 0o755), (REAL, 0o755)],
+                None,
                 "git",
             ),
-            (true, "/usr/bin", &[SHIM, real], None, "git"),
             (
                 false,
                 "/usr/bin",
-                &[SHIM, real],
-                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                &[(SHIM, 0o755), (REAL, 0o755)],
+                Some(EXEC),
+                "git",
+            ),
+            (true, "/bin", &[], Some(EXEC), "git"),
+            (
+                true,
+                "/usr/bin",
+                &[(SHIM, 0o755), (REAL, 0o755)],
+                Some("libexec/git-core"),
                 "git",
             ),
             (
                 true,
-                "/bin",
-                &[],
-                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                "/usr/bin",
+                &[(SHIM, 0o755), (REAL, 0o644)],
+                Some(EXEC),
                 "git",
             ),
         ];
@@ -988,7 +1020,12 @@ mod program_tests {
             let got = resolve_program(
                 macos,
                 Some(OsStr::new(path)),
-                |p| files.iter().any(|f| Path::new(f) == p),
+                |p| {
+                    files
+                        .iter()
+                        .find(|(f, _)| Path::new(f) == p)
+                        .map(|(_, mode)| *mode)
+                },
                 || answer.map(str::to_owned),
             );
             assert_eq!(got, OsString::from(expected), "PATH={path} macos={macos}");
