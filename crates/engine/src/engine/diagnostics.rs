@@ -131,6 +131,8 @@ impl Engine {
         *lock(&self.inner.store) = hearth_core::store::Store::open_in_memory()?;
         #[cfg(unix)]
         super::bridge::remove_stale_sockets(&data, &self.inner.home);
+        #[cfg(unix)]
+        super::bridge::remove_fallback_dir(&data, &self.inner.home);
         remove_data_dir(&data, &self.inner.home)
     }
 
@@ -663,6 +665,39 @@ mod tests {
             );
         }
         assert_eq!(r.redact("home /Users/pat ok"), "home ~ ok");
+    }
+
+    struct NullSink;
+    impl crate::api::EventSink for NullSink {
+        fn emit(&self, _: crate::api::ThreadEventPayload) {}
+    }
+
+    // Fails if delete leaves this data folder's fallback socket folder behind
+    // (it is made when the data folder's path is too long for a socket).
+    #[tokio::test]
+    async fn delete_all_removes_the_fallback_socket_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (data, home) = (base.join("data"), base.join("home"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let engine = Engine::new(
+            crate::engine::EngineConfig {
+                db_path: Some(data.join("hearth.db")),
+                home,
+                roots: vec![],
+                agents: vec![],
+            },
+            Arc::new(NullSink),
+        )
+        .unwrap();
+        let fallback = crate::engine::bridge::fallback_dir(&data.canonicalize().unwrap());
+        std::fs::create_dir_all(&fallback).unwrap();
+        std::fs::write(fallback.join("a.sock"), "").unwrap();
+        std::fs::write(fallback.join("a.mcp.json"), "{}").unwrap();
+        engine.delete_all_data().await.unwrap();
+        assert!(!data.exists());
+        assert!(!fallback.exists(), "fallback socket folder left behind");
     }
 
     // Fails if the data folder can be removed through a link or when it is
