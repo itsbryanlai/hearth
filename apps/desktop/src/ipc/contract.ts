@@ -103,6 +103,15 @@ export interface PrDraft { title: string; body: string }
 export interface ShipDraft { title: string; body: string }
 export interface PullRequest { url: string; created: boolean }
 
+/** What removing a project from Hearth deletes (its records) and leaves on disk. */
+export interface ProjectRemovalSummary {
+  name: string;
+  path: string;
+  threadCount: number;
+  /** Thread worktrees that stay on disk. */
+  worktrees: string[];
+}
+
 /** What "Delete all Hearth data" removes (the data folder) and leaves in place. */
 export interface DataSummary {
   dataDir: string;
@@ -134,6 +143,9 @@ export interface Ipc {
   deleteAllData(): Promise<void>;
   listProjects(): Promise<Project[]>;
   addProject(path: string): Promise<Project>;
+  projectRemovalSummary(projectId: ProjectId): Promise<ProjectRemovalSummary>;
+  /** Deletes Hearth's records of the project and its threads; the folder and worktrees stay on disk. */
+  removeProject(projectId: ProjectId): Promise<void>;
   listThreads(projectId: ProjectId): Promise<ThreadSummary[]>;
   worktreeInfo(projectId: ProjectId): Promise<{ isGit: boolean; base: string | null; reason: string | null }>;
   createThread(projectId: ProjectId, agent: AgentId, base: string | null, parent?: string | null): Promise<ThreadSummary>;

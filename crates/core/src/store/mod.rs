@@ -257,6 +257,46 @@ impl Store {
         })
     }
 
+    /// Deletes the project's record and everything under it (threads, sessions,
+    /// turns, events, approvals, usage, per-thread settings) in one transaction.
+    /// Nothing outside the database is touched.
+    pub fn remove_project(&mut self, id: &ProjectId) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let threads: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM threads WHERE project_id = ?1")?;
+            let rows = stmt.query_map([&id.0], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for thread in &threads {
+            let turns = "(SELECT id FROM turns WHERE thread_id = ?1)";
+            tx.execute(
+                &format!("DELETE FROM usage WHERE turn_id IN {turns}"),
+                [thread],
+            )?;
+            tx.execute(
+                &format!("DELETE FROM approvals WHERE turn_id IN {turns}"),
+                [thread],
+            )?;
+            tx.execute(
+                &format!("DELETE FROM events WHERE turn_id IN {turns}"),
+                [thread],
+            )?;
+            tx.execute("DELETE FROM turns WHERE thread_id = ?1", [thread])?;
+            tx.execute("DELETE FROM agent_sessions WHERE thread_id = ?1", [thread])?;
+            tx.execute(
+                "DELETE FROM settings WHERE key IN (?1, ?2)",
+                params![
+                    model_key(&ThreadId(thread.clone())),
+                    format!("worktree-removal:{thread}")
+                ],
+            )?;
+        }
+        tx.execute("DELETE FROM threads WHERE project_id = ?1", [&id.0])?;
+        tx.execute("DELETE FROM projects WHERE id = ?1", [&id.0])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self
             .conn

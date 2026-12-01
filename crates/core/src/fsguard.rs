@@ -108,8 +108,12 @@ impl FsGuard {
         }
     }
 
+    /// Drops a root. Roots are stored canonical, so the path is resolved the
+    /// same way (as given when it no longer exists).
     pub fn remove_root(&mut self, root: &Path) {
-        self.roots.retain(|existing| existing != root);
+        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        self.roots
+            .retain(|existing| existing != root && *existing != canonical);
     }
 
     /// Check one component of a project's sibling worktree directory without
@@ -527,6 +531,18 @@ mod tests {
             project,
             guard,
         }
+    }
+
+    // Fails if removing a root given through a symlink leaves the canonical
+    // root allowed (a removed project folder would stay readable).
+    #[test]
+    fn remove_root_resolves_the_path_like_add_root() {
+        let mut e = env();
+        let alias = e.project.parent().unwrap().join("alias");
+        std::os::unix::fs::symlink(&e.project, &alias).unwrap();
+        assert!(e.guard.try_check(&e.project.join("ok.txt")).is_ok());
+        e.guard.remove_root(&alias);
+        assert!(e.guard.try_check(&e.project.join("ok.txt")).is_err());
     }
 
     // Fails if allowed files are refused, files outside the roots or `..`

@@ -211,6 +211,17 @@ pub enum DeleteBranchOutcome {
     },
 }
 
+/// What removing a project from Hearth deletes and leaves on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRemovalSummary {
+    pub name: String,
+    pub path: String,
+    pub thread_count: usize,
+    /// Thread worktrees that stay on disk.
+    pub worktrees: Vec<String>,
+}
+
 /// What "Delete all Hearth data" removes and what it leaves in place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

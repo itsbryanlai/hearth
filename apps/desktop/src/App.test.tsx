@@ -60,6 +60,8 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     deleteAllData: vi.fn<Ipc["deleteAllData"]>(async () => {}),
     listProjects: vi.fn(async () => [{ id: "p", name: "proj", path: "/work/proj" }]),
     addProject: vi.fn(),
+    projectRemovalSummary: vi.fn<Ipc["projectRemovalSummary"]>(async () => ({ name: "proj", path: "/work/proj", threadCount: 1, worktrees: ["/work/proj-wt"] })),
+    removeProject: vi.fn<Ipc["removeProject"]>(async () => {}),
     listThreads: vi.fn<Ipc["listThreads"]>(async () => [THREAD]),
     worktreeInfo: vi.fn<Ipc["worktreeInfo"]>(async () => ({ isGit: false, base: null, reason: null })),
     createThread: vi.fn(),
@@ -819,4 +821,18 @@ test("ship panel blocks push until the hook-changed commit is marked reviewed", 
   fireEvent.click(screen.getByRole("button", { name: "Mark commit reviewed" }));
   await vi.waitFor(() => expect((screen.getByRole("button", { name: "Push" }) as HTMLButtonElement).disabled).toBe(false));
   expect(ipc.confirmPushReview).toHaveBeenCalledExactlyOnceWith("th", "def");
+});
+
+// Fails if the project is dropped without a confirm, or stays in the sidebar after the engine removed it.
+test("removing a project asks first, lists what stays, then drops it from the sidebar", async () => {
+  const { ipc } = fakeIpc({ thread: THREAD, turns: [], lastSeq: 0 });
+  await openThread(ipc);
+  pickMenu("Actions for proj", /Remove from Hearth/);
+  await screen.findByText("Remove proj from Hearth?");
+  expect(screen.getByText("/work/proj-wt")).toBeTruthy();
+  expect(ipc.removeProject).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Remove from Hearth" }));
+  await vi.waitFor(() => expect(ipc.removeProject).toHaveBeenCalledWith("p"));
+  await vi.waitFor(() => expect(screen.queryByRole("button", { name: /Thread one/ })).toBeNull());
+  expect(screen.queryByText("proj")).toBeNull();
 });

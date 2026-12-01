@@ -68,6 +68,9 @@ export type AppState = {
   refreshDiffStat(threadId: string): Promise<void>;
   init(): Promise<void>;
   addProject(path: string): Promise<void>;
+  projectRemovalSummary: Ipc["projectRemovalSummary"];
+  /** Removes the project from Hearth and drops it, its threads and their transcripts from the sidebar. Throws on refusal. */
+  removeProject(projectId: string): Promise<void>;
   worktreeInfo(projectId: string): Promise<{ isGit: boolean; base: string | null; reason: string | null }>;
   createThread(projectId: string, agent: AgentId, base: string | null, parent?: string | null): Promise<string | null>;
   selectThread(threadId: string): Promise<void>;
@@ -294,6 +297,22 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
         } catch (e) {
           fail(e);
         }
+      },
+      projectRemovalSummary: (projectId) => ipc.projectRemovalSummary(projectId),
+      async removeProject(projectId) {
+        await ipc.removeProject(projectId);
+        set((s) => {
+          const gone = new Set((s.threads[projectId] ?? []).map((t) => t.id));
+          const threads = { ...s.threads };
+          delete threads[projectId];
+          return {
+            error: null,
+            projects: s.projects.filter((p) => p.id !== projectId),
+            threads,
+            transcripts: Object.fromEntries(Object.entries(s.transcripts).filter(([id]) => !gone.has(id))),
+            activeThreadId: s.activeThreadId && gone.has(s.activeThreadId) ? null : s.activeThreadId,
+          };
+        });
       },
       usageSummary: () => ipc.usageSummary(),
       diagnosticsPreview: () => ipc.diagnosticsPreview(),
