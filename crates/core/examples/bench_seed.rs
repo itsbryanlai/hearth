@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn run_git(dir: &Path, home: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = Command::new(hearth_core::git::program())
         .arg("-C")
         .arg(dir)
         .args([
