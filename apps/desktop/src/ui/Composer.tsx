@@ -67,13 +67,13 @@ export function Composer() {
           <div className="status">
             {thread ? (
               <>
-                <span>
+                <span className="st-model">
                   <AgentGlyph agent={thread.agent} label={agentLabel} />
-                  {thread.model}
+                  <span className="txt">{thread.model}</span>
                 </span>
-                <span>
+                <span className="st-branch" title={thread.branch ?? undefined}>
                   <Icon name="branch" />
-                  {thread.branch ? thread.branch.replace(/^hearth\//, "") : "repo"}
+                  <span className="txt">{thread.branch ? thread.branch.replace(/^hearth\//, "") : "repo"}</span>
                 </span>
               </>
             ) : null}

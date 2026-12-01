@@ -6,5 +6,16 @@
 .c-card textarea:disabled { color: var(--muted); }
 .c-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px 12px; }
 .c-bar .status { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; }
-.c-bar .status > span { display: inline-flex; align-items: center; gap: 6px; }
+.c-bar .status > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.c-bar .status .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.c-bar .status .st-model { flex: 0 1 auto; }
+.c-bar .status .st-branch { flex: 0 100 auto; }
+.c-bar .hint { flex: none; white-space: nowrap; }
+@container conv (max-width: 560px) {
+  .composer { padding: 6px 12px 12px; }
+  .c-bar .hint { display: none; }
+}
+@container conv (max-width: 420px) {
+  .c-bar .status .st-branch { display: none; }
+}
 .c-bar .hint { font-size: 12px; color: var(--muted); }

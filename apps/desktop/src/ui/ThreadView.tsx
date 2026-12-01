@@ -72,7 +72,7 @@ export function ThreadView() {
           {thread ? (
             <div className="th-meta">
               <span>{project?.name}</span>
-              {thread.branch ? <span className="chip"><Icon name="branch" /> <span className="mono">{thread.branch}</span></span> : <span>working in repo</span>}
+              {thread.branch ? <span className="chip" title={thread.branch}><Icon name="branch" /> <span className="mono">{thread.branch}</span></span> : <span>working in repo</span>}
               {statusText ? <span className={status === "approval" && !archived ? "warn" : undefined}>{statusText}</span> : null}
             </div>
           ) : null}
