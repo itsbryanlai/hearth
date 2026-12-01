@@ -4,7 +4,7 @@
 .block { white-space: pre-wrap; word-break: break-word; }
 .block.user { margin-left: auto; width: fit-content; max-width: 85%; padding: 10px 14px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--border); font-size: 14px; line-height: 1.6; }
 .reply-model { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
-.block.text { font: 16px/1.7 var(--serif); color: var(--fg); }
+.block.text { font: 14px/1.55 var(--serif); color: var(--fg); } /* larger serif text missed frames while streaming (spec §7) */
 .block.error { padding: 10px 14px; border-radius: 12px; background: var(--danger-soft); color: var(--danger); }
 
 /* Activity runs: one virtual row per block; data-group on the row joins neighbours into one frame. */
