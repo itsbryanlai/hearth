@@ -30,6 +30,10 @@ const NEW_THREAD_TITLE: &str = "New thread";
 
 #[cfg(unix)]
 mod bridge;
+mod diagnostics;
+mod ship_draft;
+
+pub use diagnostics::DiagnosticsConfig;
 
 type OpenUrl = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
@@ -80,12 +84,18 @@ struct Inner {
     /// The program and leading arguments of the local MCP helper, if enabled.
     mcp_helper: Mutex<Option<(PathBuf, Vec<String>)>>,
     snapshot_parent: Option<PathBuf>,
+    db_path: Option<PathBuf>,
+    diagnostics: Mutex<DiagnosticsConfig>,
+    /// The report the user last previewed; a save writes exactly this.
+    previewed: Mutex<Option<String>>,
     #[cfg(unix)]
     reviews: Mutex<HashMap<ThreadId, LiveReviewState>>,
     sink: Arc<dyn EventSink>,
     agents: Vec<Registration>,
     sessions: tokio::sync::Mutex<HashMap<ThreadId, Arc<Live>>>,
     work: Mutex<HashMap<ThreadId, ThreadWork>>,
+    /// Ship-text drafts in flight, one per thread; notified to stop one.
+    drafts: Mutex<HashMap<ThreadId, Arc<tokio::sync::Notify>>>,
     /// Next `seq` to hand out, per thread.
     seqs: Mutex<HashMap<ThreadId, u64>>,
     cancel_grace_ms: AtomicU64,
@@ -342,12 +352,16 @@ impl Engine {
                 ship: Mutex::new(ShipConfig::default()),
                 mcp_helper: Mutex::new(None),
                 snapshot_parent,
+                db_path: config.db_path,
+                diagnostics: Mutex::new(DiagnosticsConfig::default()),
+                previewed: Mutex::new(None),
                 #[cfg(unix)]
                 reviews: Default::default(),
                 sink,
                 agents: config.agents,
                 sessions: Default::default(),
                 work: Default::default(),
+                drafts: Default::default(),
                 seqs: Default::default(),
                 cancel_grace_ms: AtomicU64::new(CANCEL_GRACE.as_millis() as u64),
                 #[cfg(unix)]
@@ -558,7 +572,7 @@ impl Engine {
     }
 
     /// Offers agents the local MCP helper (`program` with `base_args`, then
-    /// `--socket` and `--token`) for each live session. Off until set.
+    /// `--socket`; the token travels as `HEARTH_MCP_TOKEN`) for each live session. Off until set.
     pub fn set_mcp_helper(&self, program: PathBuf, base_args: Vec<String>) {
         *lock(&self.inner.mcp_helper) = Some((program, base_args));
     }

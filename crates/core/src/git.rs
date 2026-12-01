@@ -445,6 +445,95 @@ pub fn pr_draft(cwd: &Path, home: &Path) -> Result<PrDraft, String> {
     Ok(PrDraft { title, body })
 }
 
+/// What an agent is shown to draft a commit message: the staged files with
+/// their statuses and the staged patch, cut to `limit` bytes.
+pub fn staged_context(cwd: &Path, home: &Path, limit: usize) -> Result<String, String> {
+    let files = git(
+        cwd,
+        home,
+        &[
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-status",
+        ],
+    )?;
+    if files.is_empty() {
+        return Err("There are no staged files to describe.".into());
+    }
+    let patch = git(
+        cwd,
+        home,
+        &["diff", "--cached", "--no-ext-diff", "--no-textconv"],
+    )?;
+    Ok(format!(
+        "Staged files:\n{files}\n\nStaged patch:\n{}",
+        truncate_text(&patch, limit)
+    ))
+}
+
+/// What an agent is shown to draft a pull request: the commit messages and the
+/// `--stat` of the commits ahead of `base` (else of the upstream default
+/// branch, else of HEAD alone), cut to `limit` bytes.
+pub fn branch_context(
+    cwd: &Path,
+    home: &Path,
+    base: Option<&str>,
+    limit: usize,
+) -> Result<String, String> {
+    head_commit(cwd, home)?;
+    let usable = |name: &str| {
+        let spec = format!("{name}^{{commit}}");
+        git(cwd, home, &["rev-parse", "--verify", "--quiet", &spec]).is_ok()
+    };
+    let base = base
+        .filter(|name| *name != "HEAD" && usable(name))
+        .map(str::to_owned)
+        .or_else(|| {
+            git(
+                cwd,
+                home,
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+            )
+            .ok()
+            .filter(|name| usable(name))
+        })
+        .or_else(|| usable("HEAD~1").then(|| "HEAD~1".to_owned()))
+        .ok_or("There are no commits on this branch to describe.")?;
+    let range = format!("{base}..HEAD");
+    let log = git(cwd, home, &["log", "--no-color", "--format=%s%n%b", &range])?;
+    if log.is_empty() {
+        return Err("There are no commits ahead of the base to describe.".into());
+    }
+    let stat = git(
+        cwd,
+        home,
+        &["diff", "--no-ext-diff", "--no-textconv", "--stat", &range],
+    )?;
+    Ok(format!(
+        "Commits ahead of {base}:\n{log}\n\nChanged files:\n{}",
+        truncate_text(&stat, limit)
+    ))
+}
+
+/// `text` cut at a character boundary to at most `limit` bytes, with a note when cut.
+fn truncate_text(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[diff truncated]", &text[..end])
+}
+
 /// The branch to open a PR for, once the remote branch holds exactly HEAD.
 pub fn pr_branch(cwd: &Path, home: &Path) -> Result<String, String> {
     let branch = current_branch(cwd, home)?;

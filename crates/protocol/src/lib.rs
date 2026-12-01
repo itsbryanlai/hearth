@@ -171,8 +171,9 @@ pub struct TokenUsage {
     pub cache_write_tokens: Option<u32>,
 }
 
-/// Hearth's normalized agent event. Agent-specific raw data is stored beside
-/// the event (as a JSON value), never inside it.
+/// Hearth's normalized agent event. Agent-specific raw data travels beside
+/// the event (as a JSON value), never inside it; the store keeps only that raw
+/// value's shape (field names and types, no values).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all_fields = "camelCase")]
 pub enum AgentEvent {

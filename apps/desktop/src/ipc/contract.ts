@@ -99,12 +99,31 @@ export interface CommitResult { branch: string; id: string; hooksChanged: boolea
 export interface PushReview { commit: string; files: StagedReview["files"] }
 export interface PushResult { remote: string; branch: string; head: string }
 export interface PrDraft { title: string; body: string }
+/** A subject line and body an agent drafted for a commit or a pull request. */
+export interface ShipDraft { title: string; body: string }
 export interface PullRequest { url: string; created: boolean }
+
+/** What "Delete all Hearth data" removes (the data folder) and leaves in place. */
+export interface DataSummary {
+  dataDir: string;
+  sizeBytes: number;
+  /** Project folders Hearth does not remove. */
+  projects: string[];
+  /** Worktrees Hearth made and does not remove. */
+  worktrees: string[];
+}
 
 export interface Ipc {
   listAgents(): Promise<InstalledAgent[]>;
   /** Tokens and turns per agent and model, computed from the local database. */
   usageSummary(): Promise<UsageRow[]>;
+  /** A redacted report of versions, counts and recent failures, kept so a save writes exactly this text. */
+  diagnosticsPreview(): Promise<string>;
+  /** Writes the previewed report under the data folder and shows it in Finder; resolves to its path. */
+  diagnosticsSave(): Promise<string>;
+  dataSummary(): Promise<DataSummary>;
+  /** Removes the data folder and quits Hearth. */
+  deleteAllData(): Promise<void>;
   listProjects(): Promise<Project[]>;
   addProject(path: string): Promise<Project>;
   listThreads(projectId: ProjectId): Promise<ThreadSummary[]>;
@@ -132,6 +151,12 @@ export interface Ipc {
   confirmPushReview(threadId: ThreadId, commit: string): Promise<void>;
   pushBranch(threadId: ThreadId): Promise<PushResult>;
   prDraft(threadId: ThreadId): Promise<PrDraft>;
+  /** Asks the thread's agent (a disposable session, nothing stored) to draft the message for the staged changes. */
+  draftCommitMessage(threadId: ThreadId): Promise<ShipDraft>;
+  /** Asks the thread's agent to draft the pull request title and description. */
+  draftPullRequest(threadId: ThreadId): Promise<ShipDraft>;
+  /** Stops the draft in flight for the thread, if any. */
+  cancelShipDraft(threadId: ThreadId): Promise<void>;
   /** Reuses the branch's pull request or creates one, then shows it in the browser. */
   openPr(threadId: ThreadId, title: string, body: string): Promise<PullRequest>;
   listThreadModels(threadId: ThreadId): Promise<ThreadModels>;

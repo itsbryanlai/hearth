@@ -277,8 +277,9 @@ async fn offers_the_local_mcp_server_when_opening_and_resuming_a_session() {
         name: "hearth_1a2b3c4d".into(),
         command: "/app/hearth-desktop".into(),
         args: vec!["--hearth-mcp".into()],
+        env: vec![("HEARTH_MCP_TOKEN".into(), "t".into())],
     };
-    let expected = json!([{"name": "hearth_1a2b3c4d", "command": "/app/hearth-desktop", "args": ["--hearth-mcp"], "env": []}]);
+    let expected = json!([{"name": "hearth_1a2b3c4d", "command": "/app/hearth-desktop", "args": ["--hearth-mcp"], "env": [{"name": "HEARTH_MCP_TOKEN", "value": "t"}]}]);
     for resume in [false, true] {
         let p = start(
             if resume {

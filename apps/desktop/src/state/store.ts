@@ -4,6 +4,7 @@ import type {
   CommitResult,
   DiffStat,
   PrDraft,
+  ShipDraft,
   PullRequest,
   PushResult,
   PushReview,
@@ -48,6 +49,10 @@ export type AppState = {
   changesRequest: { threadId: string; turnIndex: number; path: string; seq: number } | null;
   error: string | null;
   usageSummary: Ipc["usageSummary"];
+  diagnosticsPreview: Ipc["diagnosticsPreview"];
+  diagnosticsSave: Ipc["diagnosticsSave"];
+  dataSummary: Ipc["dataSummary"];
+  deleteAllData: Ipc["deleteAllData"];
   reviewTurns: Ipc["reviewTurns"];
   startWorktreeReview: Ipc["startWorktreeReview"];
   worktreeDiffFiles: Ipc["worktreeDiffFiles"];
@@ -74,6 +79,9 @@ export type AppState = {
   confirmPushReview(threadId: string, commit: string): Promise<void>;
   pushBranch(threadId: string): Promise<PushResult>;
   prDraft(threadId: string): Promise<PrDraft>;
+  draftCommitMessage(threadId: string): Promise<ShipDraft>;
+  draftPullRequest(threadId: string): Promise<ShipDraft>;
+  cancelShipDraft(threadId: string): Promise<void>;
   openPr(threadId: string, title: string, body: string): Promise<PullRequest>;
   loadModels(threadId: string): Promise<void>;
   setModel(threadId: string, modelId: string): Promise<void>;
@@ -286,6 +294,10 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
         }
       },
       usageSummary: () => ipc.usageSummary(),
+      diagnosticsPreview: () => ipc.diagnosticsPreview(),
+      diagnosticsSave: () => ipc.diagnosticsSave(),
+      dataSummary: () => ipc.dataSummary(),
+      deleteAllData: () => ipc.deleteAllData(),
       reviewTurns: (threadId) => ipc.reviewTurns(threadId),
       startWorktreeReview: (threadId) => {
         const previous = reviewStarts.get(threadId) ?? Promise.resolve();
@@ -321,6 +333,9 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       confirmPushReview: (threadId, commit) => ipc.confirmPushReview(threadId, commit),
       pushBranch: (threadId) => ipc.pushBranch(threadId),
       prDraft: (threadId) => ipc.prDraft(threadId),
+      draftCommitMessage: (threadId) => ipc.draftCommitMessage(threadId),
+      draftPullRequest: (threadId) => ipc.draftPullRequest(threadId),
+      cancelShipDraft: (threadId) => ipc.cancelShipDraft(threadId),
       openPr: (threadId, title, body) => ipc.openPr(threadId, title, body),
       async createThread(projectId, agent, base, parent) {
         try {

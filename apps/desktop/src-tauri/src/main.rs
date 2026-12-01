@@ -3,9 +3,9 @@ use hearth_engine::agents::Registration;
 use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{QwenAdapter, QwenLauncher};
 use hearth_engine::{
-    DiffFile, DiffStat, Engine, EngineConfig, EventSink, FileDiff, HandoffDraft, InstalledAgent,
-    Project, PullRequest, ReviewTurn, ShipConfig, ThreadEventPayload, ThreadModels, ThreadSnapshot,
-    ThreadSummary, UsageRow, WorktreeReview,
+    DataSummary, DiffFile, DiffStat, Engine, EngineConfig, EventSink, FileDiff, HandoffDraft,
+    InstalledAgent, Project, PullRequest, ReviewTurn, ShipConfig, ShipDraft, ThreadEventPayload,
+    ThreadModels, ThreadSnapshot, ThreadSummary, UsageRow, WorktreeReview,
 };
 use hearth_protocol::{
     AgentId, ApprovalDecision, ApprovalId, ProjectId, ThreadId, TurnId, UserInput,
@@ -36,6 +36,36 @@ async fn usage_summary(engine: State<'_, Engine>) -> Result<Vec<UsageRow>, Strin
         .await
         .map_err(show)?
         .map_err(show)
+}
+
+#[tauri::command]
+async fn diagnostics_preview(engine: State<'_, Engine>) -> Result<String, String> {
+    engine.diagnostics_preview().await.map_err(show)
+}
+
+#[tauri::command]
+async fn diagnostics_save(engine: State<'_, Engine>) -> Result<String, String> {
+    engine.diagnostics_save().await.map_err(show)
+}
+
+#[tauri::command]
+async fn data_summary(engine: State<'_, Engine>) -> Result<DataSummary, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.data_summary())
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+/// Removes Hearth's data folder, then quits; the next launch starts empty. A
+/// refusal (nothing changed) is shown; once the checks passed the app quits
+/// whether or not the removal finished, and the next launch starts from what is left.
+#[tauri::command]
+async fn delete_all_data(app: tauri::AppHandle, engine: State<'_, Engine>) -> Result<(), String> {
+    engine.check_delete_all_data().map_err(show)?;
+    let _ = engine.delete_all_data().await;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -291,6 +321,30 @@ async fn pr_draft(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<PrDr
 }
 
 #[tauri::command]
+async fn draft_commit_message(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<ShipDraft, String> {
+    let engine = engine.inner().clone();
+    engine.draft_commit_message(&thread_id).await.map_err(show)
+}
+
+#[tauri::command]
+async fn draft_pull_request(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<ShipDraft, String> {
+    let engine = engine.inner().clone();
+    engine.draft_pull_request(&thread_id).await.map_err(show)
+}
+
+#[tauri::command]
+async fn cancel_ship_draft(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<(), String> {
+    engine.cancel_ship_draft(&thread_id);
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_pr(
     engine: State<'_, Engine>,
     thread_id: ThreadId,
@@ -419,7 +473,7 @@ fn start_engine(app: &tauri::App) -> Result<Engine, Box<dyn std::error::Error>> 
     Ok(engine)
 }
 
-/// `hearth-desktop --hearth-mcp --socket <path> --token <t>`: the stdio MCP
+/// `hearth-desktop --hearth-mcp --socket <path>`, with the token in `HEARTH_MCP_TOKEN`: the stdio MCP
 /// helper an agent launches. It never opens a window.
 fn run_mcp_helper(args: &[String]) -> ! {
     let value = |flag: &str| {
@@ -427,8 +481,8 @@ fn run_mcp_helper(args: &[String]) -> ! {
             .find(|pair| pair[0] == flag)
             .map(|pair| pair[1].clone())
     };
-    let (Some(socket), Some(token)) = (value("--socket"), value("--token")) else {
-        eprintln!("usage: hearth-desktop --hearth-mcp --socket <path> --token <token>");
+    let (Some(socket), Some(token)) = (value("--socket"), hearth_mcp_local::take_token()) else {
+        eprintln!("usage: hearth-desktop --hearth-mcp --socket <path> (token in HEARTH_MCP_TOKEN)");
         std::process::exit(2);
     };
     let code = match hearth_mcp_local::run_stdio(std::path::Path::new(&socket), &token) {
@@ -486,6 +540,10 @@ fn main() {
             app_version,
             list_agents,
             usage_summary,
+            diagnostics_preview,
+            diagnostics_save,
+            data_summary,
+            delete_all_data,
             list_projects,
             add_project,
             list_threads,
@@ -511,6 +569,9 @@ fn main() {
             confirm_push_review,
             push_branch,
             pr_draft,
+            draft_commit_message,
+            draft_pull_request,
+            cancel_ship_draft,
             open_pr,
             list_thread_models,
             set_thread_model,

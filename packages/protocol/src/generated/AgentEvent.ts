@@ -7,7 +7,8 @@ import type { ToolKind } from "./ToolKind";
 import type { ToolStatus } from "./ToolStatus";
 
 /**
- * Hearth's normalized agent event. Agent-specific raw data is stored beside
- * the event (as a JSON value), never inside it.
+ * Hearth's normalized agent event. Agent-specific raw data travels beside
+ * the event (as a JSON value), never inside it; the store keeps only that raw
+ * value's shape (field names and types, no values).
  */
 export type AgentEvent = { "kind": "text.delta", text: string, } | { "kind": "reasoning.delta", text: string, } | { "kind": "tool.start", toolCallId: string, tool: string, toolKind: ToolKind, title: string, } | { "kind": "tool.output", toolCallId: string, text: string, } | { "kind": "tool.end", toolCallId: string, status: ToolStatus, } | { "kind": "file.edit", toolCallId: string, path: string, editKind: FileEditKind, } | { "kind": "command.run", toolCallId: string, command: string, exitCode?: number, } | { "kind": "approval.request", request: ApprovalRequest, } | { "kind": "usage", usage: TokenUsage, } | { "kind": "turn.end", stopReason: StopReason, } | { "kind": "error", message: string, };

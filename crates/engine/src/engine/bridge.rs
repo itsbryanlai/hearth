@@ -2,17 +2,19 @@
 //!
 //! Each live agent session gets one Unix domain socket in Hearth's data dir
 //! (`<data>/mcp/<random>.sock`, mode 0600, in a 0700 directory). The agent
-//! launches the helper with the socket path and a one-time token; the helper
+//! launches the helper with the socket path as an argument and a one-time token in
+//! its environment (`HEARTH_MCP_TOKEN`, never argv); the helper
 //! forwards each tool call here as one JSON line `{token, tool, arguments}` and
 //! gets one line back, `{"ok": true, "result": ...}` or
 //! `{"ok": false, "error": "..."}`. There is no network listener. The socket
 //! is closed and removed when the session is dropped.
 //!
 //! The token is ephemeral: random per session, never stored or logged, and not
-//! an install, device or account identifier. It guards only against other
-//! users and accidental access: a process of the same user can read the
-//! helper's command line, so the threads of one user are not isolated from
-//! each other by the bridge.
+//! an install, device or account identifier. It is kept off the helper's
+//! command line, but a process of the same user can still read the helper's
+//! process environment or connect to the 0600 socket, so the threads of one
+//! user are not isolated from each other by the bridge. The token keeps the
+//! socket from being usable by other users and by processes that only see argv.
 //!
 //! At most `MAX_CONNECTIONS` calls are served at once (more are refused with an
 //! error), and a client has `READ_TIMEOUT` to send its request line.
@@ -113,7 +115,7 @@ pub(super) fn fallback_root() -> PathBuf {
 }
 
 /// One folder per data folder, so a sweep never touches another running Hearth.
-fn fallback_dir(data: &std::path::Path) -> PathBuf {
+pub(super) fn fallback_dir(data: &std::path::Path) -> PathBuf {
     let hash = data
         .as_os_str()
         .as_encoded_bytes()
@@ -146,7 +148,7 @@ pub(super) fn fallback_guard_root() -> Option<PathBuf> {
     root.canonicalize().ok()
 }
 
-/// Removes `*.sock` files left by a run that did not end cleanly: in
+/// Removes `*.sock` and `*.mcp.json` files left by a run that did not end cleanly: in
 /// `<data>/mcp` and in this data folder's fallback folder.
 pub(super) fn remove_stale_sockets(data: &std::path::Path, home: &std::path::Path) {
     sweep(&data.join("mcp"), data, home);
@@ -154,6 +156,33 @@ pub(super) fn remove_stale_sockets(data: &std::path::Path, home: &std::path::Pat
         && let Ok(root) = fallback_root().canonicalize()
     {
         sweep(&fallback_dir(&canonical), &root, home);
+    }
+}
+
+/// Removes this data folder's fallback socket folder once it is empty (after
+/// [`remove_stale_sockets`]). Only the folder Hearth would create: inside the
+/// fallback root, never the root itself, never a link. A folder that still
+/// holds anything is left.
+pub(super) fn remove_fallback_dir(data: &std::path::Path, home: &std::path::Path) {
+    let Ok(canonical) = data.canonicalize() else {
+        return;
+    };
+    let Ok(root) = fallback_root().canonicalize() else {
+        return;
+    };
+    let Some(name) = fallback_dir(&canonical).file_name().map(ToOwned::to_owned) else {
+        return;
+    };
+    let dir = root.join(name);
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    let guard = FsGuard::new([root.clone()], home.to_path_buf());
+    if let Ok(checked) = guard.try_check(&dir)
+        && checked.as_path() != root
+        && checked.as_path() == dir
+    {
+        let _ = std::fs::remove_dir(&dir);
     }
 }
 
@@ -167,7 +196,11 @@ fn sweep(dir: &std::path::Path, root: &std::path::Path, home: &std::path::Path) 
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "sock") && guard.try_check(&path).is_ok() {
+        let stale = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".sock") || n.ends_with(".mcp.json"));
+        if stale && guard.try_check(&path).is_ok() {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -216,6 +249,14 @@ impl Bridge {
         }
         // The data folder, or the fallback folder the engine registered as a root.
         let guard = FsGuard::new([data, fallback_root()], inner.home.clone());
+        // The config file sits next to the socket; its folder must pass the guard too.
+        let config_path = path.with_extension("mcp.json");
+        if config_path
+            .parent()
+            .is_none_or(|dir| guard.try_check(dir).is_err())
+        {
+            return Err("the config folder is not allowed.".into());
+        }
         let listener = UnixListener::bind(&path).map_err(|_| "the socket cannot be created.")?;
         let secured = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .is_ok()
@@ -228,12 +269,8 @@ impl Bridge {
         // A name only this session's agent knows: another server the user
         // configured cannot pass for Hearth's tools. Random, never stored.
         let name = format!("hearth_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        args.extend([
-            "--socket".to_owned(),
-            path.to_string_lossy().into_owned(),
-            "--token".to_owned(),
-            token.clone(),
-        ]);
+        args.extend(["--socket".to_owned(), path.to_string_lossy().into_owned()]);
+        let env = vec![("HEARTH_MCP_TOKEN".to_owned(), token.clone())];
         let shared = Arc::new(Shared {
             thread: thread.clone(),
             token,
@@ -249,6 +286,8 @@ impl Bridge {
                 name,
                 command: program.to_string_lossy().into_owned(),
                 args,
+                env,
+                config_path,
             },
         }))
     }
@@ -263,6 +302,7 @@ impl Drop for Bridge {
         // Aborting the accept task drops the listener and every open connection.
         self.task.abort();
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(&self.spec.config_path);
     }
 }
 

@@ -3,6 +3,9 @@
 //! no global state, no home-directory lookup, no other file access.
 
 mod migrations;
+mod raw_shape;
+
+pub use raw_shape::raw_shape;
 
 use hearth_protocol::{
     AgentEvent, AgentId, AgentSessionId, ApprovalDecision, ApprovalId, ApprovalRequest, EventId,
@@ -124,6 +127,8 @@ pub struct AgentSession {
 }
 
 /// An event to append: the normalized event plus the agent's raw payload.
+/// The store keeps only the raw payload's shape (field names and value types,
+/// see [`raw_shape`]); values are never written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewEvent {
     pub event: AgentEvent,
@@ -221,6 +226,9 @@ impl Store {
         {
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)?;
+            if i + 1 == migrations::RAW_SHAPE_VERSION {
+                raw_shape::rewrite_all(&tx)?;
+            }
             tx.pragma_update(None, "user_version", i as i64 + 1)?;
             tx.commit()?;
         }
@@ -480,7 +488,7 @@ impl Store {
                     .and_then(|k| k.as_str())
                     .unwrap_or_default()
                     .to_owned();
-                let raw = e.raw.as_ref().map(|r| r.to_string());
+                let raw = e.raw.as_ref().map(|r| raw_shape(r).to_string());
                 stmt.execute(params![
                     EventId::new().0,
                     turn.0,
@@ -847,6 +855,69 @@ impl Store {
     pub fn set_setting(&mut self, key: &str, value: &serde_json::Value) -> Result<()> {
         put_setting(&self.conn, key, value)
     }
+
+    /// Counts, setting names and the latest failures, for the diagnostics
+    /// report. No prompt, reply, tool output or error text is read.
+    pub fn diagnostic_facts(&self, failure_limit: usize) -> Result<DiagnosticFacts> {
+        let count = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
+        let mut stmt = self.conn.prepare("SELECT key FROM settings ORDER BY key")?;
+        let setting_keys = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT t.created_at, s.agent_id,
+                    CASE e.kind WHEN 'error' THEN 'error event'
+                         ELSE json_extract(e.payload_json, '$.stopReason') END
+             FROM events e
+             JOIN turns t ON t.id = e.turn_id
+             JOIN agent_sessions s ON s.id = t.agent_session_id
+             WHERE e.kind = 'error'
+                OR (e.kind = 'turn.end'
+                    AND json_extract(e.payload_json, '$.stopReason') IN ('refusal', 'maxTokens', 'maxTurnRequests'))
+             ORDER BY t.created_at DESC, t.rowid DESC, e.seq DESC
+             LIMIT ?1",
+        )?;
+        let failures = stmt
+            .query_map([failure_limit as i64], |r| {
+                Ok(FailureRow {
+                    at_ms: r.get(0)?,
+                    agent: r.get(1)?,
+                    kind: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(DiagnosticFacts {
+            projects: count("SELECT COUNT(*) FROM projects")?,
+            active_threads: count("SELECT COUNT(*) FROM threads WHERE status <> 'archived'")?,
+            archived_threads: count("SELECT COUNT(*) FROM threads WHERE status = 'archived'")?,
+            turns: count("SELECT COUNT(*) FROM turns")?,
+            events: count("SELECT COUNT(*) FROM events")?,
+            setting_keys,
+            failures,
+        })
+    }
+}
+
+/// An error event or a failed turn end, newest first in [`DiagnosticFacts`].
+/// Carries no message text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureRow {
+    /// When the turn started, in milliseconds since the epoch.
+    pub at_ms: i64,
+    pub agent: String,
+    /// `error event`, or the stop reason of a failed turn end.
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticFacts {
+    pub projects: i64,
+    pub active_threads: i64,
+    pub archived_threads: i64,
+    pub turns: i64,
+    pub events: i64,
+    pub setting_keys: Vec<String>,
+    pub failures: Vec<FailureRow>,
 }
 
 fn model_key(thread: &ThreadId) -> String {
@@ -1124,8 +1195,54 @@ mod tests {
             .map(|e| e.event.clone())
             .collect();
         assert_eq!(events, want);
-        assert_eq!(got[0].raw, first[0].raw);
+        assert_eq!(got[0].raw, Some(serde_json::json!({"agent": "string"})));
         assert_eq!(got[1].raw, None);
+    }
+
+    // Fails if the full raw payload (any value) reaches the database file.
+    #[test]
+    fn stored_raw_holds_no_values() {
+        let mut f = fixture();
+        let raw = serde_json::json!({"email": "someone@example.com", "n": [1, 2]});
+        let e = NewEvent {
+            event: AgentEvent::TextDelta { text: "x".into() },
+            raw: Some(raw),
+        };
+        f.store.append_events(&f.turn.id, &[e]).unwrap();
+        let stored: String = f
+            .store
+            .conn
+            .query_row("SELECT raw_json FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert!(!stored.contains("someone@example.com"), "{stored}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+            serde_json::json!({"email": "string", "n": {"$array": 2, "item": "number"}})
+        );
+    }
+
+    // Fails if the migration leaves an old full-raw row in place.
+    #[test]
+    fn migration_rewrites_old_raw_rows_to_shape() {
+        let mut f = fixture();
+        f.store
+            .conn
+            .execute(
+                "INSERT INTO events (id, turn_id, seq, kind, payload_json, raw_json) VALUES ('old', ?1, 99, 'text.delta', '{\"kind\":\"text.delta\",\"text\":\"x\"}', '{\"token\":\"abc123secret\"}')",
+                [&f.turn.id.0],
+            )
+            .unwrap();
+        let tx = f.store.conn.transaction().unwrap();
+        raw_shape::rewrite_all(&tx).unwrap();
+        tx.commit().unwrap();
+        let stored: String = f
+            .store
+            .conn
+            .query_row("SELECT raw_json FROM events WHERE id = 'old'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, "{\"token\":\"string\"}");
     }
 
     // Fails if a second open re-runs or breaks migrations, or data is lost on reopen.

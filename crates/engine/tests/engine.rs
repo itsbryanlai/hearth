@@ -4,9 +4,15 @@ use hearth_adapter_qwen::SpawnConfig;
 use hearth_engine::AgentStatus;
 use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{AgentLauncher, QwenAdapter};
-use hearth_engine::agents::{AgentAdapter, AgentFuture, McpServerSpec, OpenSession, Registration};
+use hearth_engine::agents::{
+    AgentAdapter, AgentFuture, AgentItem, AgentSession, AgentStream, McpServerSpec, OpenSession,
+    Registration, StreamItem,
+};
 use hearth_engine::{Engine, EngineConfig, EventSink, ThreadEventPayload};
-use hearth_protocol::{AgentEvent, AgentId, ApprovalDecision, StopReason, ThreadId, UserInput};
+use hearth_protocol::{
+    AgentEvent, AgentId, ApprovalDecision, ApprovalId, ApprovalRequest, StopReason, ThreadId,
+    UserInput,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -3062,7 +3068,7 @@ async fn ask_bridge_with(
         .unwrap();
     let (read, mut write) = stream.into_split();
     let request = serde_json::json!({
-        "token": token.map_or(value("--token"), str::to_owned),
+        "token": token.map_or_else(|| token_of(spec), str::to_owned),
         "tool": tool,
         "arguments": arguments,
     });
@@ -3073,6 +3079,14 @@ async fn ask_bridge_with(
     let mut line = String::new();
     BufReader::new(read).read_line(&mut line).await.unwrap();
     serde_json::from_str(&line).unwrap()
+}
+
+fn token_of(spec: &McpServerSpec) -> String {
+    spec.env
+        .iter()
+        .find(|(k, _)| k == "HEARTH_MCP_TOKEN")
+        .map(|(_, v)| v.clone())
+        .unwrap()
 }
 
 fn socket_of(spec: &McpServerSpec) -> PathBuf {
@@ -3090,6 +3104,9 @@ async fn mcp_thread_info_reports_the_worktree_and_is_logged() {
     let spec = adapter.offered.lock().unwrap()[0].clone();
     assert_eq!(spec.command, "/opt/hearth/hearth-desktop");
     assert_eq!(spec.args[0], "--hearth-mcp");
+    // Fails if the token is on argv, where any same-user process can read it.
+    let token = token_of(&spec);
+    assert!(!token.is_empty() && !spec.args.iter().any(|a| a.contains(&token)));
     assert!(spec.name.starts_with("hearth_") && spec.name.len() == "hearth_".len() + 8);
 
     let reply = ask_bridge(&spec, None, "thread_info").await;
@@ -3169,6 +3186,19 @@ async fn mcp_socket_is_private_and_removed_when_the_session_ends() {
     assert!(second.exists());
     engine.shutdown().await;
     assert!(!second.exists(), "socket left after the engine shut down");
+}
+
+// Fails if the config file an adapter wrote for the session (it holds the token) outlives it.
+#[tokio::test]
+async fn mcp_config_file_is_removed_when_the_session_ends() {
+    let w = world();
+    let (engine, adapter, thread, _, mut rx) = mcp_thread(&w).await;
+    let spec = adapter.offered.lock().unwrap()[0].clone();
+    std::fs::write(&spec.config_path, "{}").unwrap();
+    engine.cancel_turn(&thread).await.unwrap();
+    until(&mut rx, is_end).await;
+    engine.archive_thread(&thread).await.unwrap();
+    assert!(!spec.config_path.exists());
 }
 
 // Fails if an agent's thread_info call cancels an open Changes review.
@@ -3628,12 +3658,11 @@ async fn handoff_helper_disconnect_cancels_the_waiting_call() {
     let (engine, adapter, thread, _, mut rx) =
         mcp_thread_with(&w, &["acp-cancel.jsonl", "acp-handoff-child.jsonl"]).await;
     let spec = adapter.offered.lock().unwrap()[0].clone();
-    let at = spec.args.iter().position(|a| a == "--token").unwrap();
     let mut stream = tokio::net::UnixStream::connect(socket_of(&spec))
         .await
         .unwrap();
     let request = serde_json::json!({
-        "token": spec.args[at + 1],
+        "token": token_of(&spec),
         "tool": "handoff",
         "arguments": handoff_args("qwen-code", "Do it", ""),
     });
@@ -3726,4 +3755,447 @@ async fn mcp_bridge_works_when_the_data_dir_path_is_too_long_for_a_socket() {
     until(&mut rx, is_end).await;
     engine.shutdown().await;
     assert!(!socket.exists());
+}
+
+/// What a scripted drafting agent was asked and told.
+#[derive(Default)]
+struct DraftLog {
+    /// `(resume id, MCP offered)` of each session opened.
+    opened: std::sync::Mutex<Vec<(Option<String>, bool)>>,
+    prompts: std::sync::Mutex<Vec<String>>,
+    answers: std::sync::Mutex<Vec<ApprovalDecision>>,
+    prompted: Notify,
+}
+
+/// An agent whose every session replies with `events`, then ends or hangs.
+struct DraftAgent {
+    events: Vec<AgentEvent>,
+    hang: bool,
+    log: Arc<DraftLog>,
+}
+
+struct DraftSession {
+    events: Vec<AgentEvent>,
+    hang: bool,
+    log: Arc<DraftLog>,
+}
+
+struct DraftStream {
+    events: std::collections::VecDeque<AgentEvent>,
+    hang: bool,
+}
+
+impl AgentStream for DraftStream {
+    fn poll_next(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Option<StreamItem>> {
+        match self.events.pop_front() {
+            Some(event) => std::task::Poll::Ready(Some(StreamItem::Event(AgentItem {
+                event,
+                raw: serde_json::Value::Null,
+            }))),
+            None if self.hang => std::task::Poll::Pending,
+            None => std::task::Poll::Ready(None),
+        }
+    }
+}
+
+impl AgentAdapter for DraftAgent {
+    fn availability(&self) -> AgentFuture<'_, AgentStatus> {
+        Box::pin(async { AgentStatus::Ready })
+    }
+
+    fn open_session<'a>(
+        &'a self,
+        _cwd: &'a Path,
+        resume_id: Option<&'a str>,
+        _passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
+    ) -> AgentFuture<'a, Result<OpenSession, String>> {
+        self.log
+            .opened
+            .lock()
+            .unwrap()
+            .push((resume_id.map(str::to_owned), mcp.is_some()));
+        Box::pin(async move {
+            Ok(OpenSession {
+                session: Arc::new(DraftSession {
+                    events: self.events.clone(),
+                    hang: self.hang,
+                    log: self.log.clone(),
+                }),
+                external_id: None,
+                model: None,
+            })
+        })
+    }
+}
+
+impl AgentSession for DraftSession {
+    fn prompt(&self, input: UserInput) -> AgentFuture<'_, Result<Box<dyn AgentStream>, String>> {
+        let UserInput::Text { text } = input;
+        self.log.prompts.lock().unwrap().push(text);
+        self.log.prompted.notify_one();
+        let stream = DraftStream {
+            events: self.events.clone().into(),
+            hang: self.hang,
+        };
+        Box::pin(async move { Ok(Box::new(stream) as Box<dyn AgentStream>) })
+    }
+
+    fn turn_completed(&self) {}
+
+    fn answer_approval<'a>(
+        &'a self,
+        _request: &'a ApprovalRequest,
+        decision: ApprovalDecision,
+    ) -> AgentFuture<'a, Result<(), String>> {
+        self.log.answers.lock().unwrap().push(decision);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel(&self) -> AgentFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn reply(text: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::TextDelta { text: text.into() },
+        AgentEvent::TurnEnd {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]
+}
+
+/// A git project with one extra commit and one staged change, and a thread whose agent is `agent`.
+async fn draft_world(
+    w: &World,
+    events: Vec<AgentEvent>,
+    hang: bool,
+) -> (Engine, ThreadId, Arc<DraftLog>) {
+    init_git(w);
+    configure_git_user(w);
+    std::fs::write(w.project.join("tracked"), "second").unwrap();
+    git_in(&w.project, &["commit", "-qam", "feat: second"]);
+    std::fs::write(w.project.join("tracked"), "staged edit").unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    let log = Arc::new(DraftLog::default());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![Registration {
+                id: AgentId::QwenCode,
+                label: "Qwen Code",
+                adapter: Arc::new(DraftAgent {
+                    events,
+                    hang,
+                    log: log.clone(),
+                }),
+            }],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    let thread = thread_of(&engine, w).await;
+    (engine, thread, log)
+}
+
+// Fails if fences, quotes or blank lines leak into the subject or body, or the two kinds do not both draft.
+#[tokio::test]
+async fn ship_drafts_split_the_agents_reply_into_subject_and_body() {
+    for (pull_request, reply_text) in [
+        (
+            false,
+            "```\nfix(core): stop losing edits\n\nThe save path dropped the last write.\n```\n",
+        ),
+        (true, "\"feat: ship drafts\n\nAgents now draft the text.\""),
+    ] {
+        let w = world();
+        let (engine, thread, _) = draft_world(&w, reply(reply_text), false).await;
+        let draft = if pull_request {
+            engine.draft_pull_request(&thread).await
+        } else {
+            engine.draft_commit_message(&thread).await
+        }
+        .unwrap();
+        let expected = if pull_request {
+            ("feat: ship drafts", "Agents now draft the text.")
+        } else {
+            (
+                "fix(core): stop losing edits",
+                "The save path dropped the last write.",
+            )
+        };
+        assert_eq!((draft.title.as_str(), draft.body.as_str()), expected);
+    }
+}
+
+// Fails if a draft is written into the thread's transcript or reuses the thread's own session.
+#[tokio::test]
+async fn ship_draft_leaves_no_turns_and_opens_a_fresh_session_without_mcp() {
+    let w = world();
+    let (engine, thread, log) = draft_world(&w, reply("chore: x"), false).await;
+    engine.draft_commit_message(&thread).await.unwrap();
+    assert!(engine.load_thread(&thread).unwrap().turns.is_empty());
+    assert_eq!(*log.opened.lock().unwrap(), vec![(None, false)]);
+}
+
+// Fails if a tool permission asked for during a draft is allowed.
+#[tokio::test]
+async fn ship_draft_denies_every_permission_request() {
+    let w = world();
+    let mut events = vec![AgentEvent::ApprovalRequest {
+        request: ApprovalRequest {
+            id: ApprovalId("a1".into()),
+            tool: "Bash".into(),
+            title: "Run".into(),
+            detail: "ls".into(),
+            options: vec![],
+        },
+    }];
+    events.extend(reply("chore: x"));
+    let (engine, thread, log) = draft_world(&w, events, false).await;
+    engine.draft_commit_message(&thread).await.unwrap();
+    assert_eq!(*log.answers.lock().unwrap(), vec![ApprovalDecision::Deny]);
+}
+
+// Fails if the staged patch is sent to the agent without a bound.
+#[tokio::test]
+async fn ship_draft_truncates_a_huge_staged_patch() {
+    let w = world();
+    let (engine, thread, log) = draft_world(&w, reply("chore: x"), false).await;
+    std::fs::write(w.project.join("tracked"), "line\n".repeat(20_000)).unwrap();
+    git_in(&w.project, &["add", "tracked"]);
+    engine.draft_commit_message(&thread).await.unwrap();
+    let prompt = log.prompts.lock().unwrap()[0].clone();
+    assert!(prompt.contains("[diff truncated]"));
+    assert!(prompt.len() < 28 * 1024, "{} bytes", prompt.len());
+}
+
+// Fails if a second draft may start while one runs, or Stop does not end the first.
+#[tokio::test]
+async fn ship_draft_allows_one_at_a_time_and_stops_on_request() {
+    let w = world();
+    let (engine, thread, log) = draft_world(&w, vec![], true).await;
+    let first = tokio::spawn({
+        let engine = engine.clone();
+        let thread = thread.clone();
+        async move { engine.draft_commit_message(&thread).await }
+    });
+    log.prompted.notified().await;
+    let second = engine.draft_pull_request(&thread).await.unwrap_err();
+    assert!(second.to_string().contains("already in progress"));
+    engine.cancel_ship_draft(&thread);
+    let stopped = first.await.unwrap().unwrap_err();
+    assert!(stopped.to_string().contains("stopped"));
+}
+
+/// A data folder with a seeded store: one project and a worktree thread whose
+/// transcript holds a secret prompt and reply, plus an error and a refusal
+/// whose messages carry a project path and a token.
+struct Seeded {
+    _tmp: tempfile::TempDir,
+    data: PathBuf,
+    home: PathBuf,
+    project: PathBuf,
+    worktree: PathBuf,
+}
+
+fn seeded() -> Seeded {
+    use hearth_core::store::{NewEvent, NewThread, Store, TurnRole};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (data, home) = (base.join("data"), base.join("home"));
+    let (project, worktree) = (base.join("ProjectNameZ"), base.join("wt-keep"));
+    for dir in [&data, &home, &project, &worktree] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(project.join("keep.txt"), "project file").unwrap();
+    std::fs::write(worktree.join("keep.txt"), "worktree file").unwrap();
+    let mut store = Store::open(&data.join("hearth.db")).unwrap();
+    store
+        .set_setting(
+            &format!("push-review:{}/secretdir", worktree.display()),
+            &serde_json::json!("abc"),
+        )
+        .unwrap();
+    let p = store.add_project(&project, "ProjectNameZ").unwrap();
+    let thread = store
+        .create_thread_with_session(
+            &p.id,
+            NewThread {
+                title: "SECRET_TITLE",
+                cwd: worktree.to_str().unwrap(),
+                worktree_path: Some(worktree.to_str().unwrap()),
+                branch: Some("secret-branch"),
+                ..NewThread::default()
+            },
+            &AgentId::QwenCode,
+        )
+        .unwrap();
+    let session = store.latest_agent_session(&thread.id).unwrap().unwrap();
+    let user = store
+        .start_turn(&thread.id, &session.id, TurnRole::User, None)
+        .unwrap();
+    store
+        .set_turn_input(&user.id, &say("SECRET_PROMPT"))
+        .unwrap();
+    let turn = store
+        .start_turn(&thread.id, &session.id, TurnRole::Assistant, None)
+        .unwrap();
+    let event = |event| NewEvent { event, raw: None };
+    store
+        .append_events(
+            &turn.id,
+            &[
+                event(AgentEvent::TextDelta {
+                    text: "SECRET_REPLY".into(),
+                }),
+                event(AgentEvent::Error {
+                    message: format!(
+                        "SECRET_PHRASE failed in {}/src/lib.rs, notes.md and \"{}/dir with space/f.txt\" key abcdef0123456789abcdef0123456789",
+                        project.display(),
+                        base.display()
+                    ),
+                }),
+                event(AgentEvent::TurnEnd {
+                    stop_reason: StopReason::Refusal,
+                }),
+            ],
+        )
+        .unwrap();
+    Seeded {
+        _tmp: tmp,
+        data,
+        home,
+        project,
+        worktree,
+    }
+}
+
+fn seeded_engine(s: &Seeded) -> Engine {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    Engine::new(
+        EngineConfig {
+            db_path: Some(s.data.join("hearth.db")),
+            home: s.home.clone(),
+            roots: vec![s.data.clone()],
+            agents: vec![],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap()
+}
+
+// Fails if the report leaks transcript text, a project or branch name, a path
+// or a token, or loses the counts and the failures it exists to show.
+#[tokio::test]
+async fn diagnostics_report_has_counts_and_redacted_failures_only() {
+    let s = seeded();
+    let report = seeded_engine(&s).diagnostics_preview().await.unwrap();
+    for secret in [
+        "SECRET_PROMPT",
+        "SECRET_REPLY",
+        "SECRET_TITLE",
+        "secret-branch",
+        "ProjectNameZ",
+        "SECRET_PHRASE",
+        "notes.md",
+        "dir with space",
+        "secretdir",
+        "lib.rs",
+        "abcdef0123456789",
+        s.project.to_str().unwrap(),
+    ] {
+        assert!(!report.contains(secret), "leaked {secret}:\n{report}");
+    }
+    for shown in [
+        "Projects: 1",
+        "Threads: 1 active, 0 archived",
+        "Turns: 2",
+        "push-review x1",
+        "qwen-code error event",
+        "qwen-code turn ended: refusal",
+    ] {
+        assert!(report.contains(shown), "missing {shown}:\n{report}");
+    }
+}
+
+// Fails if the saved file is not under <data>/exports with mode 0600, differs
+// from the previewed text, or Finder is not pointed at that exact file.
+#[tokio::test]
+async fn diagnostics_save_writes_the_preview_under_exports_and_reveals_it() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    let revealed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = revealed.clone();
+    engine.set_diagnostics_config(hearth_engine::DiagnosticsConfig {
+        reveal: Arc::new(move |path| {
+            sink.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }),
+        now: Arc::new(|| std::time::UNIX_EPOCH + Duration::from_secs(1_796_121_000)),
+    });
+    assert_eq!(
+        engine.diagnostics_save().await.unwrap_err().to_string(),
+        "Preview the report first."
+    );
+    let preview = engine.diagnostics_preview().await.unwrap();
+    // The store changes after the user looked; the file must still be what they saw.
+    engine.add_project(s.home.to_str().unwrap()).unwrap();
+    let saved = PathBuf::from(engine.diagnostics_save().await.unwrap());
+    let expected = s
+        .data
+        .join("exports/hearth-diagnostics-20261201-103000.txt");
+    assert_eq!(saved, expected);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), preview);
+    let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(*revealed.lock().unwrap(), vec![expected]);
+}
+
+// Fails if delete leaves the data folder behind, touches a project folder or a
+// worktree, or the summary does not list what stays.
+#[tokio::test]
+async fn delete_all_data_removes_only_the_data_folder() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    std::fs::write(s.data.join("extra.bin"), vec![0u8; 10]).unwrap();
+    let summary = engine.data_summary().unwrap();
+    assert_eq!(summary.data_dir, s.data.to_string_lossy());
+    assert!(summary.size_bytes >= 10);
+    assert_eq!(summary.projects, vec![s.project.to_string_lossy()]);
+    assert_eq!(summary.worktrees, vec![s.worktree.to_string_lossy()]);
+    engine.delete_all_data().await.unwrap();
+    assert!(!s.data.exists());
+    assert_eq!(
+        std::fs::read_to_string(s.project.join("keep.txt")).unwrap(),
+        "project file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.worktree.join("keep.txt")).unwrap(),
+        "worktree file"
+    );
+}
+
+// Fails if delete stops anything or removes anything when a project folder
+// sits inside the data folder (it would delete the user's work).
+#[tokio::test]
+async fn delete_all_data_refuses_when_a_project_is_inside_the_data_folder() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    let inner = s.data.join("my-project");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("work.txt"), "work").unwrap();
+    engine.add_project(inner.to_str().unwrap()).unwrap();
+    let err = engine.delete_all_data().await.unwrap_err();
+    assert!(err.to_string().contains("Nothing was changed"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(inner.join("work.txt")).unwrap(),
+        "work"
+    );
+    assert!(s.data.join("hearth.db").exists());
+    assert_eq!(engine.list_projects().unwrap().len(), 2);
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-ship-draft"
+description = "Enables the cancel_ship_draft command without any pre-configured scope."
+commands.allow = ["cancel_ship_draft"]
+
+[[permission]]
+identifier = "deny-cancel-ship-draft"
+description = "Denies the cancel_ship_draft command without any pre-configured scope."
+commands.deny = ["cancel_ship_draft"]

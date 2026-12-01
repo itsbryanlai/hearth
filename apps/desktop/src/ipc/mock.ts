@@ -133,6 +133,10 @@ export function createMockIpc(options: Options = {}): Ipc {
       return [{ id: "qwen-code", label: "Qwen Code", status: { kind: "ready" }, remembersApprovals: true }];
     },
     usageSummary: async () => [],
+    diagnosticsPreview: async () => "Hearth diagnostics\nProjects: 1\n",
+    diagnosticsSave: async () => "/demo/exports/hearth-diagnostics.txt",
+    dataSummary: async () => ({ dataDir: "/demo/data", sizeBytes: 4096, projects: projects.map((p) => p.path), worktrees: [] }),
+    deleteAllData: async () => {},
     listProjects: async () => [...projects],
     async addProject(path) {
       const name = path.split("/").filter(Boolean).pop() ?? path;
@@ -212,6 +216,15 @@ export function createMockIpc(options: Options = {}): Ipc {
     async prDraft() {
       return { title: "", body: "" };
     },
+    async draftCommitMessage() {
+      await Promise.resolve();
+      return { title: "chore: demo commit message", body: "A canned draft; the demo has no agent." };
+    },
+    async draftPullRequest() {
+      await Promise.resolve();
+      return { title: "chore: demo pull request", body: "A canned draft; the demo has no agent." };
+    },
+    async cancelShipDraft() {},
     async openPr() {
       throw new Error("The demo cannot open a pull request.");
     },
