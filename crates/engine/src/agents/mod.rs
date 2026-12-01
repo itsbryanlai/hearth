@@ -59,6 +59,12 @@ pub struct McpServerSpec {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
+    /// Environment for the helper process. Carries the session token, which must
+    /// never appear in `args` (any same-user process can read argv).
+    pub env: Vec<(String, String)>,
+    /// A file in the bridge's private (0700) folder where an adapter may write its
+    /// MCP config when that config carries `env`. The bridge removes it with the session.
+    pub config_path: std::path::PathBuf,
 }
 
 pub trait AgentAdapter: Send + Sync {

@@ -26,13 +26,22 @@ pub struct McpServer {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
+    /// Environment for the helper, sent in ACP's `[{name, value}]` shape.
+    pub env: Vec<(String, String)>,
 }
 
 impl McpServer {
     fn acp(servers: Option<&McpServer>) -> Value {
         Value::Array(
             servers
-                .map(|s| json!({"name": s.name, "command": s.command, "args": s.args, "env": []}))
+                .map(|s| {
+                    let env: Vec<Value> = s
+                        .env
+                        .iter()
+                        .map(|(k, v)| json!({"name": k, "value": v}))
+                        .collect();
+                    json!({"name": s.name, "command": s.command, "args": s.args, "env": env})
+                })
                 .into_iter()
                 .collect(),
         )

@@ -30,12 +30,29 @@ const SUPPORTED_VERSIONS: &[&str] = &["2.1.328", "2.1.332"];
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 const TURN_BUFFER: usize = 1024;
 
+/// Writes `text` to `path`, readable by this user only.
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(text.as_bytes())
+}
+
 /// A local stdio MCP server to hand the agent for this session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServer {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
+    /// Environment for the helper. It can hold a secret, so a non-empty `env`
+    /// goes into a 0600 file at `config_path`, never onto the command line.
+    pub env: Vec<(String, String)>,
+    pub config_path: PathBuf,
 }
 
 #[derive(Clone)]
@@ -305,12 +322,23 @@ impl ClaudeProcess {
         }
         // Not `--strict-mcp-config`: the user's own MCP servers stay as they are.
         if let Some(server) = &config.mcp {
-            launch.arg("--mcp-config").arg(
-                json!({"mcpServers": {server.name.as_str(): {
-                    "type": "stdio", "command": server.command, "args": server.args
-                }}})
-                .to_string(),
-            );
+            let mut entry =
+                json!({"type": "stdio", "command": server.command, "args": server.args});
+            if server.env.is_empty() {
+                let config = json!({"mcpServers": {server.name.as_str(): entry}});
+                launch.arg("--mcp-config").arg(config.to_string());
+            } else {
+                entry["env"] = server
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), json!(v)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+                let config = json!({"mcpServers": {server.name.as_str(): entry}});
+                write_private(&server.config_path, &config.to_string())
+                    .map_err(|_| Error::Launch)?;
+                launch.arg("--mcp-config").arg(&server.config_path);
+            }
         }
         let mut child = launch.spawn().map_err(|_| Error::Launch)?;
         let writer = child.stdin.take().ok_or(Error::Launch)?;

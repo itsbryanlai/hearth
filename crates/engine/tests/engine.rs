@@ -3068,7 +3068,7 @@ async fn ask_bridge_with(
         .unwrap();
     let (read, mut write) = stream.into_split();
     let request = serde_json::json!({
-        "token": token.map_or(value("--token"), str::to_owned),
+        "token": token.map_or_else(|| token_of(spec), str::to_owned),
         "tool": tool,
         "arguments": arguments,
     });
@@ -3079,6 +3079,14 @@ async fn ask_bridge_with(
     let mut line = String::new();
     BufReader::new(read).read_line(&mut line).await.unwrap();
     serde_json::from_str(&line).unwrap()
+}
+
+fn token_of(spec: &McpServerSpec) -> String {
+    spec.env
+        .iter()
+        .find(|(k, _)| k == "HEARTH_MCP_TOKEN")
+        .map(|(_, v)| v.clone())
+        .unwrap()
 }
 
 fn socket_of(spec: &McpServerSpec) -> PathBuf {
@@ -3096,6 +3104,9 @@ async fn mcp_thread_info_reports_the_worktree_and_is_logged() {
     let spec = adapter.offered.lock().unwrap()[0].clone();
     assert_eq!(spec.command, "/opt/hearth/hearth-desktop");
     assert_eq!(spec.args[0], "--hearth-mcp");
+    // Fails if the token is on argv, where any same-user process can read it.
+    let token = token_of(&spec);
+    assert!(!token.is_empty() && !spec.args.iter().any(|a| a.contains(&token)));
     assert!(spec.name.starts_with("hearth_") && spec.name.len() == "hearth_".len() + 8);
 
     let reply = ask_bridge(&spec, None, "thread_info").await;
@@ -3634,12 +3645,11 @@ async fn handoff_helper_disconnect_cancels_the_waiting_call() {
     let (engine, adapter, thread, _, mut rx) =
         mcp_thread_with(&w, &["acp-cancel.jsonl", "acp-handoff-child.jsonl"]).await;
     let spec = adapter.offered.lock().unwrap()[0].clone();
-    let at = spec.args.iter().position(|a| a == "--token").unwrap();
     let mut stream = tokio::net::UnixStream::connect(socket_of(&spec))
         .await
         .unwrap();
     let request = serde_json::json!({
-        "token": spec.args[at + 1],
+        "token": token_of(&spec),
         "tool": "handoff",
         "arguments": handoff_args("qwen-code", "Do it", ""),
     });

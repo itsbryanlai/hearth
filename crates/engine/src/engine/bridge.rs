@@ -2,7 +2,8 @@
 //!
 //! Each live agent session gets one Unix domain socket in Hearth's data dir
 //! (`<data>/mcp/<random>.sock`, mode 0600, in a 0700 directory). The agent
-//! launches the helper with the socket path and a one-time token; the helper
+//! launches the helper with the socket path as an argument and a one-time token in
+//! its environment (`HEARTH_MCP_TOKEN`, never argv); the helper
 //! forwards each tool call here as one JSON line `{token, tool, arguments}` and
 //! gets one line back, `{"ok": true, "result": ...}` or
 //! `{"ok": false, "error": "..."}`. There is no network listener. The socket
@@ -228,12 +229,9 @@ impl Bridge {
         // A name only this session's agent knows: another server the user
         // configured cannot pass for Hearth's tools. Random, never stored.
         let name = format!("hearth_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        args.extend([
-            "--socket".to_owned(),
-            path.to_string_lossy().into_owned(),
-            "--token".to_owned(),
-            token.clone(),
-        ]);
+        args.extend(["--socket".to_owned(), path.to_string_lossy().into_owned()]);
+        let env = vec![("HEARTH_MCP_TOKEN".to_owned(), token.clone())];
+        let config_path = path.with_extension("mcp.json");
         let shared = Arc::new(Shared {
             thread: thread.clone(),
             token,
@@ -249,6 +247,8 @@ impl Bridge {
                 name,
                 command: program.to_string_lossy().into_owned(),
                 args,
+                env,
+                config_path,
             },
         }))
     }
@@ -263,6 +263,7 @@ impl Drop for Bridge {
         // Aborting the accept task drops the listener and every open connection.
         self.task.abort();
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(&self.spec.config_path);
     }
 }
 
