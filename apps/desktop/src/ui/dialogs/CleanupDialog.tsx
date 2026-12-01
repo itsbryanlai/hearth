@@ -3,15 +3,24 @@ import type { ThreadSummary } from "../../ipc/contract";
 import { useApp } from "../../state/context";
 import { Dialog } from "../kit";
 
+type Danger =
+  | { kind: "files"; files: string[]; more: number; hidden: number }
+  | { kind: "commits"; count: number; tip: string };
+
 type Load = { kind: "loading" } | { kind: "none" } | { kind: "error"; message: string } | { kind: "ready"; path: string };
 
-/** Removes an archived thread's clean worktree or deletes its branch, each after a second click. */
+/**
+ * Removes an archived thread's worktree or deletes its branch after a second click. If that would
+ * lose uncommitted files or unmerged commits, the engine says so and a third, danger click is the
+ * only thing that sends `discard`.
+ */
 export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onClose: () => void }) {
   const cleanupPath = useApp((s) => s.cleanupPath);
   const removeThreadWorktree = useApp((s) => s.removeThreadWorktree);
   const deleteThreadBranch = useApp((s) => s.deleteThreadBranch);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [confirm, setConfirm] = useState<"remove" | "branch" | null>(null);
+  const [danger, setDanger] = useState<Danger | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -27,15 +36,33 @@ export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onCl
     };
   }, [cleanupPath, thread.id]);
 
-  const run = async () => {
+  const run = async (discard: boolean) => {
     if (!confirm) return;
     const action = confirm;
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
-      await (action === "remove" ? removeThreadWorktree(thread.id) : deleteThreadBranch(thread.id));
-      setMessage(action === "remove" ? "Worktree removed. The branch was kept." : "Branch deleted.");
+      if (action === "remove") {
+        const outcome = await removeThreadWorktree(thread.id, discard);
+        if (outcome.kind === "needsConfirm") {
+          setDanger({ kind: "files", files: outcome.files, more: outcome.more, hidden: outcome.hidden });
+          return;
+        }
+        setMessage("Worktree removed. The branch was kept.");
+      } else {
+        const outcome = await deleteThreadBranch(thread.id, discard);
+        if (outcome.kind === "needsConfirm") {
+          setDanger({ kind: "commits", count: outcome.unmergedCommits, tip: outcome.tip });
+          return;
+        }
+        setMessage(
+          discard
+            ? `Deleted. To get it back: git branch ${thread.branch ?? ""} ${outcome.tip}`
+            : "Branch deleted.",
+        );
+      }
+      setDanger(null);
       setConfirm(null);
     } catch (e) {
       setError(String(e));
@@ -44,6 +71,48 @@ export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onCl
     }
   };
 
+  const back = () => {
+    setDanger(null);
+    setConfirm(null);
+  };
+
+  if (load.kind === "ready" && confirm && danger) {
+    return (
+      <Dialog
+        title="Discard work?"
+        onClose={onClose}
+        footer={
+          <>
+            <button type="button" className="btn" disabled={busy} onClick={back}>Back</button>
+            <button type="button" className="btn danger" disabled={busy} onClick={() => void run(true)}>
+              {danger.kind === "files" ? "Remove and discard changes" : "Delete anyway"}
+            </button>
+          </>
+        }
+      >
+        {danger.kind === "files" ? (
+          <>
+            <p className="lead">
+              This worktree has {danger.files.length + danger.more} uncommitted or ignored files. Removing it deletes them.
+            </p>
+            {danger.files.length > 0 ? (
+              <ul className="mono">
+                {danger.files.map((file) => <li key={file}>{file}</li>)}
+              </ul>
+            ) : null}
+            {danger.more > 0 ? <p>+ {danger.more} more</p> : null}
+            {danger.hidden > 0 ? <p>{danger.hidden} files hidden from Git status</p> : null}
+          </>
+        ) : (
+          <p className="lead">
+            This branch has {danger.count} commits not merged into the source checkout branch. Deleting it drops them from the branch.
+          </p>
+        )}
+        {error ? <p role="alert" className="field-error">{error}</p> : null}
+      </Dialog>
+    );
+  }
+
   if (load.kind === "ready" && confirm) {
     return (
       <Dialog
@@ -51,14 +120,14 @@ export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onCl
         onClose={onClose}
         footer={
           <>
-            <button type="button" className="btn" disabled={busy} onClick={() => setConfirm(null)}>Back</button>
-            <button type="button" className="btn strong" disabled={busy} onClick={() => void run()}>
+            <button type="button" className="btn" disabled={busy} onClick={back}>Back</button>
+            <button type="button" className="btn strong" disabled={busy} onClick={() => void run(false)}>
               Confirm {confirm === "remove" ? "removal" : "branch deletion"}
             </button>
           </>
         }
       >
-        <p className="lead">{confirm === "remove" ? `Remove the clean worktree at ${load.path}?` : `Delete branch ${thread.branch ?? ""}?`}</p>
+        <p className="lead">{confirm === "remove" ? `Remove the worktree at ${load.path}? Its branch is kept.` : `Delete branch ${thread.branch ?? ""}?`}</p>
         {error ? <p role="alert" className="field-error">{error}</p> : null}
       </Dialog>
     );

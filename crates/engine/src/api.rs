@@ -178,6 +178,39 @@ pub struct PullRequest {
     pub created: bool,
 }
 
+/// Result of removing a thread's worktree. `NeedsConfirm` means nothing was removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RemoveWorktreeOutcome {
+    Done,
+    NeedsConfirm {
+        files: Vec<String>,
+        more: usize,
+        hidden: usize,
+    },
+}
+
+/// Result of deleting a thread's branch. `NeedsConfirm` means nothing was deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DeleteBranchOutcome {
+    Done {
+        tip: String,
+    },
+    NeedsConfirm {
+        unmerged_commits: usize,
+        tip: String,
+    },
+}
+
 /// What "Delete all Hearth data" removes and what it leaves in place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

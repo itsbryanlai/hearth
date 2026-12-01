@@ -241,9 +241,10 @@ fn cleanup_path(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<Option
 async fn remove_thread_worktree(
     engine: State<'_, Engine>,
     thread_id: ThreadId,
-) -> Result<(), String> {
+    discard: bool,
+) -> Result<hearth_engine::RemoveWorktreeOutcome, String> {
     let engine = engine.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || engine.remove_thread_worktree(&thread_id))
+    tauri::async_runtime::spawn_blocking(move || engine.remove_thread_worktree(&thread_id, discard))
         .await
         .map_err(show)?
         .map_err(show)
@@ -253,9 +254,10 @@ async fn remove_thread_worktree(
 async fn delete_thread_branch(
     engine: State<'_, Engine>,
     thread_id: ThreadId,
-) -> Result<(), String> {
+    discard: bool,
+) -> Result<hearth_engine::DeleteBranchOutcome, String> {
     let engine = engine.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || engine.delete_thread_branch(&thread_id))
+    tauri::async_runtime::spawn_blocking(move || engine.delete_thread_branch(&thread_id, discard))
         .await
         .map_err(show)?
         .map_err(show)

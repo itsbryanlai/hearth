@@ -4,9 +4,9 @@ use crate::agents::{
     AgentItem, AgentSession, AgentStream, EnvPassthrough, Registration, StreamItem,
 };
 use crate::api::{
-    AgentStatus, EngineError, EventSink, HandoffDraft, InstalledAgent, Project, PullRequest,
-    ReviewTurn, ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot,
-    UsageRow, WorktreeInfo, WorktreeReview,
+    AgentStatus, DeleteBranchOutcome, EngineError, EventSink, HandoffDraft, InstalledAgent,
+    Project, PullRequest, RemoveWorktreeOutcome, ReviewTurn, ThreadEventPayload, ThreadModels,
+    ThreadSnapshot, ThreadSummary, TurnSnapshot, UsageRow, WorktreeInfo, WorktreeReview,
 };
 use crate::coalesce::coalesce;
 use hearth_core::fsguard::FsGuard;
@@ -1417,7 +1417,11 @@ impl Engine {
         Ok(thread.worktree_path)
     }
 
-    pub fn remove_thread_worktree(&self, id: &ThreadId) -> Result<(), EngineError> {
+    pub fn remove_thread_worktree(
+        &self,
+        id: &ThreadId,
+        discard: bool,
+    ) -> Result<RemoveWorktreeOutcome, EngineError> {
         let _work = self.reserve_models(id)?;
         let mut store = lock(&self.inner.store);
         let thread = store.get_thread(id)?;
@@ -1461,21 +1465,36 @@ impl Engine {
             .try_check(Path::new(path))
             .map(|canonical| canonical.as_path().to_path_buf())
             .unwrap_or_else(|_| PathBuf::from(path));
-        let tip = hearth_core::git::remove_worktree(
+        let tip = match hearth_core::git::remove_worktree(
             Path::new(&project.path),
             &self.inner.home,
             Path::new(path),
             thread.worktree_parent.as_deref().map(Path::new),
             branch,
+            discard,
         )
-        .map_err(EngineError)?;
+        .map_err(EngineError)?
+        {
+            hearth_core::git::RemoveOutcome::Removed { tip } => tip,
+            hearth_core::git::RemoveOutcome::NeedsConfirm(dirty) => {
+                return Ok(RemoveWorktreeOutcome::NeedsConfirm {
+                    files: dirty.files,
+                    more: dirty.more,
+                    hidden: dirty.hidden,
+                });
+            }
+        };
         lock(&self.inner.guard).remove_root(&guard_path);
         store.set_setting(&format!("worktree-removal:{}", id.0), &json!({"branch": branch, "tip": tip}))
             .map_err(|error| EngineError(format!("Worktree was removed, but its removal could not be recorded; the branch was kept: {error}")))?;
-        Ok(())
+        Ok(RemoveWorktreeOutcome::Done)
     }
 
-    pub fn delete_thread_branch(&self, id: &ThreadId) -> Result<(), EngineError> {
+    pub fn delete_thread_branch(
+        &self,
+        id: &ThreadId,
+        discard: bool,
+    ) -> Result<DeleteBranchOutcome, EngineError> {
         let _work = self.reserve_models(id)?;
         let mut store = lock(&self.inner.store);
         let thread = store.get_thread(id)?;
@@ -1518,18 +1537,33 @@ impl Engine {
         }
         let key = format!("worktree-removal:{}", id.0);
         store.set_setting(&key, &Value::Null)?;
-        if let Err(error) = hearth_core::git::delete_worktree_branch(
+        match hearth_core::git::delete_worktree_branch(
             Path::new(&project.path),
             &self.inner.home,
             Path::new(path),
             thread.worktree_parent.as_deref().map(Path::new),
             branch,
             tip,
+            discard,
         ) {
-            store.set_setting(&key, &receipt)?;
-            return Err(EngineError(error));
+            Ok(hearth_core::git::DeleteBranchOutcome::Deleted { tip }) => {
+                Ok(DeleteBranchOutcome::Done { tip })
+            }
+            Ok(hearth_core::git::DeleteBranchOutcome::NeedsConfirm {
+                unmerged_commits,
+                tip,
+            }) => {
+                store.set_setting(&key, &receipt)?;
+                Ok(DeleteBranchOutcome::NeedsConfirm {
+                    unmerged_commits,
+                    tip,
+                })
+            }
+            Err(error) => {
+                store.set_setting(&key, &receipt)?;
+                Err(EngineError(error))
+            }
         }
-        Ok(())
     }
 
     pub async fn list_thread_models(&self, thread: &ThreadId) -> Result<ThreadModels, EngineError> {

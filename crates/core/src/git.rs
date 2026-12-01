@@ -687,13 +687,36 @@ pub fn validate_in(
     Ok(canonical)
 }
 
+/// Files that removing a worktree would delete, found before anything is removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirtyWorktree {
+    /// The first paths (relative to the worktree), at most [`DIRTY_FILE_LIMIT`].
+    pub files: Vec<String>,
+    /// Paths beyond `files`.
+    pub more: usize,
+    /// Files marked assume-unchanged or skip-worktree, which `status` does not show.
+    pub hidden: usize,
+}
+
+pub const DIRTY_FILE_LIMIT: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoveOutcome {
+    Removed { tip: String },
+    NeedsConfirm(DirtyWorktree),
+}
+
+/// Removes a Hearth worktree. A worktree with uncommitted, ignored or hidden files is left alone
+/// and reported unless `discard` is set; every other check applies either way.
 pub fn remove_worktree(
     project: &Path,
     home: &Path,
     path: &Path,
     selected: Option<&Path>,
     branch: &str,
-) -> Result<String, String> {
+    discard: bool,
+) -> Result<RemoveOutcome, String> {
     let path = validate_in(project, home, path, selected)
         .map_err(|error| format!("Worktree is missing or invalid: {error}"))?;
     let slug = path
@@ -706,36 +729,71 @@ pub fn remove_worktree(
         return Err("Branch does not match the recorded worktree.".into());
     }
     let tip = git(&path, home, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    if !git(
-        &path,
-        home,
-        &[
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignored",
-        ],
-    )?
-    .is_empty()
-    {
-        return Err("Worktree contains uncommitted or ignored files; removal refused.".into());
+    // Not `git()`: its output is trimmed, which would eat the first entry's leading space.
+    let status = {
+        let output = local_command(&path, home)
+            .args([
+                "status",
+                "--porcelain",
+                "-z",
+                "--untracked-files=all",
+                "--ignored",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let mut paths = Vec::new();
+    let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
+    while let Some(entry) = entries.next() {
+        let renamed = entry.starts_with(['R', 'C']);
+        paths.push(entry.get(3..).unwrap_or(entry).to_owned());
+        if renamed {
+            entries.next();
+        }
     }
     // assume-unchanged and skip-worktree files are invisible to `status`.
-    if git(&path, home, &["ls-files", "-v", "-z"])?
+    let hidden = git(&path, home, &["ls-files", "-v", "-z"])?
         .split('\0')
-        .any(|entry| {
+        .filter(|entry| {
             entry
                 .chars()
                 .next()
                 .is_some_and(|tag| tag.is_ascii_lowercase() || tag == 'S')
         })
-    {
-        return Err("Worktree has files hidden from Git status; removal refused.".into());
+        .count();
+    if (!paths.is_empty() || hidden > 0) && !discard {
+        let more = paths.len().saturating_sub(DIRTY_FILE_LIMIT);
+        paths.truncate(DIRTY_FILE_LIMIT);
+        return Ok(RemoveOutcome::NeedsConfirm(DirtyWorktree {
+            files: paths,
+            more,
+            hidden,
+        }));
     }
     let project = project_root(project, home)?;
     let path = path.to_str().ok_or("Worktree path is not valid UTF-8")?;
-    git(&project, home, &["worktree", "remove", "--", path])?;
-    Ok(tip)
+    let mut args = vec!["worktree", "remove"];
+    if discard {
+        args.push("--force");
+    }
+    args.extend(["--", path]);
+    git(&project, home, &args)?;
+    Ok(RemoveOutcome::Removed { tip })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteBranchOutcome {
+    Deleted {
+        tip: String,
+    },
+    NeedsConfirm {
+        unmerged_commits: usize,
+        tip: String,
+    },
 }
 
 pub fn delete_worktree_branch(
@@ -745,7 +803,8 @@ pub fn delete_worktree_branch(
     selected: Option<&Path>,
     branch: &str,
     tip: &str,
-) -> Result<(), String> {
+    discard: bool,
+) -> Result<DeleteBranchOutcome, String> {
     let project = project_root(project, home)?;
     let default_parent = parent(&project)?;
     let top = selected.unwrap_or(default_parent.parent().ok_or("Invalid destination")?);
@@ -773,12 +832,6 @@ pub fn delete_worktree_branch(
     {
         return Err("Branch changed since worktree removal.".into());
     }
-    git(
-        &project,
-        home,
-        &["merge-base", "--is-ancestor", tip, "HEAD"],
-    )
-    .map_err(|_| "Branch contains work not merged into the source checkout.".to_owned())?;
     let reference = format!("refs/heads/{branch}");
     let occupied = format!("branch {reference}");
     if git(&project, home, &["worktree", "list", "--porcelain", "-z"])?
@@ -786,6 +839,23 @@ pub fn delete_worktree_branch(
         .any(|field| field == occupied)
     {
         return Err("Branch is used by another worktree.".into());
+    }
+    if !discard
+        && git(
+            &project,
+            home,
+            &["merge-base", "--is-ancestor", tip, "HEAD"],
+        )
+        .is_err()
+    {
+        let range = format!("HEAD..{tip}");
+        let unmerged_commits = git(&project, home, &["rev-list", "--count", &range])?
+            .parse()
+            .map_err(|_| "Could not count unmerged commits.".to_owned())?;
+        return Ok(DeleteBranchOutcome::NeedsConfirm {
+            unmerged_commits,
+            tip: tip.to_owned(),
+        });
     }
     git(&project, home, &["update-ref", "-d", &reference, tip])?;
     // Another checkout can switch to the branch while its ref is locked for deletion and leave
@@ -802,5 +872,7 @@ pub fn delete_worktree_branch(
             )),
         };
     }
-    Ok(())
+    Ok(DeleteBranchOutcome::Deleted {
+        tip: tip.to_owned(),
+    })
 }

@@ -114,7 +114,7 @@ interface Session {
 }
 ```
 
-`AgentEvent` is Hearth's own normalized union: `text.delta`, `reasoning.delta`, `tool.start`, `tool.output`, `tool.end`, `file.edit`, `command.run`, `approval.request`, `usage`, `turn.end`, `error`. The raw agent event is kept alongside for debugging (stored locally only).
+`AgentEvent` is Hearth's own normalized union: `text.delta`, `reasoning.delta`, `tool.start`, `tool.output`, `tool.end`, `file.edit`, `command.run`, `approval.request`, `usage`, `turn.end`, `error`. Hearth keeps the raw event's shape (field names and types, no values) alongside for debugging; values are never stored, so account identifiers in agent events never reach disk.
 
 - **Qwen Code adapter**: spawns `qwen --acp` from the Rust core, speaks ACP (JSON-RPC over stdio), and maps `session/update` notifications and `session/request_permission` requests to `AgentEvent` (ADR 0002). Client rules: never call `authenticate`; send the no-persist flag on `session/set_model`; answer permissions one-shot (any "always allow" lives in Hearth's own store); set `QWEN_USAGE_STATISTICS_ENABLED=false`, `QWEN_TELEMETRY_ENABLED=false`, `QWEN_CODE_MODELS_DEV_REFRESH=off` and `QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true` on every spawn.
 - **Claude Code adapter**: spawns the user's installed `claude` directly from the Rust core as `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` and speaks its stdio control protocol: `can_use_tool` control requests for approvals, `interrupt` and `set_model` control requests, and `--resume <session id>` for continuity. There is no Node sidecar. The decision and its evidence are in `docs/decisions/0001-claude-integration.md`.
@@ -127,7 +127,7 @@ interface Session {
   - a condensed transcript (user messages in full, agent messages summarized to key decisions, file paths touched, and commands run with exit codes)
   - the current `git status` and `git diff --stat`
   - The preamble is shown to the user and editable before it's sent.
-- **Agent-initiated hand-off** ("let Claude hand a task to Qwen Code"): Hearth starts a **local, thread-scoped MCP server** (stdio, no network listener) and gives it to each agent session. It exposes:
+- **Agent-initiated hand-off** ("let Claude hand a task to Qwen Code"): Hearth gives each agent session a **local MCP server**: the agent launches the `hearth-mcp` helper over stdio, and the helper forwards each tool call to the running app over a **Unix domain socket** (a local file, no network port) in the Hearth data dir. When that path is longer than macOS's socket-path limit, the socket goes in a private per-user folder, `$(getconf DARWIN_USER_TEMP_DIR)hearth-mcp` (mode 0700). Each agent session gets a one-time random token, passed to the helper in an environment variable and never stored or logged. There is no network listener. The server exposes:
   - `hearth.handoff(target_agent, task, context_notes)`: asks the user to confirm, then runs the task as a **sub-thread** with the target agent in the same worktree and returns its final message to the caller.
   - `hearth.thread_info()`: returns the current branch, worktree path, and changed files.
   - No other tools in v1. Every call is logged in the transcript.
@@ -136,7 +136,7 @@ interface Session {
 
 - **New thread options**: "Work in repo" (current checkout) or "Work in new worktree" (default). Worktrees are created at `<repo>/../.hearth-worktrees/<repo>/<slug>` (configurable) on branch `hearth/<slug>` from a chosen base (default: current branch).
 - **Diff panel**: the whole thread's diff against base, plus **per-turn diffs** (Hearth snapshots `git write-tree` of the worktree index at turn boundaries using a temporary index, so the real index is untouched). It has a side-by-side and unified toggle, file tree, and syntax highlighting.
-- **One-button ship**: **Commit** (message drafted by the thread's current agent, editable), then **Push** (`git push -u`), then **Open PR** (`gh pr create` with an agent-drafted, editable title and body; opens in the browser afterwards). Each step can also run on its own. Nothing is pushed or opened without an explicit click.
+- **One-button ship**: **Commit** (message drafted by the thread's current agent, editable), then **Push** (`git push -u`), then **Open PR** (`gh pr create` with an agent-drafted, editable title and body; opens in the browser afterwards). Each step can also run on its own. Nothing is pushed or opened without an explicit click. Drafting runs only when the user clicks Draft, in a separate short-lived session of the thread's agent with every tool request denied; nothing is added to the transcript.
 - **Cleanup**: archiving a thread offers "remove worktree" (refuses if there are uncommitted changes unless confirmed) and "delete branch".
 - Uses the user's own `git` and `gh`. Hearth stores **no tokens**.
 
@@ -155,7 +155,7 @@ interface Session {
 │    • thread/turn store (SQLite, WAL)    • git & worktree service     │
 │    • process supervisor (agents, gh)                                 │
 │    • adapter host: Qwen Code (ACP stdio), Claude (stream-json stdio) │
-│    • local MCP server (stdio, per session)                           │
+│    • local MCP bridge (Unix socket, per session)                     │
 │    • file-access guard, egress policy                                │
 └──────────────────────────────────────────────────────────────────────┘
           spawns ▼                 spawns ▼              spawns ▼
@@ -182,7 +182,7 @@ interface Session {
 apps/desktop/          Tauri app (src-tauri/ Rust core, src/ React UI)
 crates/core/           store, git, supervisor, egress & fs guards
 crates/adapter-qwen/   ACP (JSON-RPC stdio) client
-crates/mcp-local/      thread-scoped stdio MCP server
+crates/mcp-local/      `hearth-mcp` stdio helper; forwards tool calls to the app over a Unix socket
 packages/protocol/     shared AgentEvent / IPC types (TS + generated Rust)
 fixtures/              recorded agent sessions for replay tests
 docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
@@ -198,7 +198,7 @@ docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
 2. **Hearth itself makes no network requests** in v1. Network traffic comes only from the tools you already trust and run: `claude`, `qwen`, `git`, `gh`, and links you click open in your browser.
 3. **No accounts, no identifiers.** No install ID, device ID, or fingerprint is generated.
 4. **Never reads agent credentials or config** (`~/.claude*`, `~/.qwen/*`, `~/.codex/*`, keychain items, `gh` tokens).
-5. **All data is local** and deletable: one folder, plus "Delete all Hearth data" in Settings.
+5. **All data is local** and deletable: one folder, plus "Delete all Hearth data" in Settings. That action deletes the Hearth data folder only; project folders and worktrees are left in place and listed so the user can remove them.
 6. **Diagnostics are manual.** "Export diagnostics" writes a local, redacted file and shows its contents before you save it. Hearth never uploads it.
 
 ### 6.2 Enforcement in code
@@ -206,8 +206,8 @@ docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
 - **Tauri capabilities**: the webview gets only Hearth's own IPC commands. No `http`, `shell`, or `fs` plugins are exposed to JS.
 - **CSP**: `default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:` with no remote origins.
 - **Rust core has no HTTP client crate.** `cargo-deny` bans `reqwest`, `hyper` client, `ureq`, `surf`, `isahc`, and similar in core crates.
-- **File-access guard**: all core file reads go through one module with an allowlist (added project dirs, their worktrees, and the Hearth data dir). A denylist (`~/.claude*`, `~/.qwen`, `~/.codex`, `~/.config/gh`, `~/.ssh`, `~/Library/Keychains`) panics in debug builds and is covered by tests.
-- **Agent processes** get an explicit environment: which variables pass through (credentials and provider variables in particular) is decided in M2 (proposal in ADR 0001). Hearth never logs env values.
+- **File-access guard**: all core file reads go through one module with an allowlist (added project dirs, their worktrees, the Hearth data dir, and the per-user socket folder above, for the socket only). A denylist (`~/.claude*`, `~/.qwen`, `~/.codex`, `~/.config/gh`, `~/.ssh`, `~/Library/Keychains`) panics in debug builds and is covered by tests.
+- **Agent processes** get an explicit environment: which variables pass through is set in [ADR 0003](decisions/0003-child-process-environment.md). Hearth never logs env values.
 
 ### 6.3 Enforcement in CI
 
@@ -262,7 +262,7 @@ projects(id, path, name, created_at)
 threads(id, project_id, title, cwd, worktree_path?, branch?, base_ref?, status, created_at, archived_at?)
 agent_sessions(id, thread_id, agent_id, model, permission_mode, external_session_id?, started_at, ended_at?)
 turns(id, thread_id, seq, agent_session_id, role, created_at, tree_snapshot?)
-events(id, turn_id, seq, kind, payload_json, raw_json?)       -- normalized + raw
+events(id, turn_id, seq, kind, payload_json, raw_json?)       -- normalized + raw shape (no values)
 approvals(id, turn_id, request_json, decision, decided_at)
 usage(turn_id, input_tokens, output_tokens, cache_read, cache_write)   -- local only
 settings(key, value_json)
