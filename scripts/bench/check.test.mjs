@@ -28,3 +28,25 @@ test("tolerance null checks the budget only", () => {
   assert.equal(at(149), false);
   assert.equal(at(151), true);
 });
+
+// Fails if a report-only metric (over budget, or missing) can break the build.
+test("report_only rows are printed and never fail", () => {
+  const only = { m: { ...baseline.m, report_only: true } };
+  const over = check({ m: { metric: "m", median: 999, p95: 999 } }, only);
+  assert.equal(over.failed, false);
+  assert.equal(over.rows[0].status, "report");
+  assert.equal(check({}, only).failed, false);
+});
+
+// Fails if budget_ci is used off CI or ignored on CI, or a floor budget (higher is better) is read as a ceiling.
+test("budget_ci applies only on CI, and higher_is_better makes the budget a floor", () => {
+  const ci = { m: { ...baseline.m, budget: 150, budget_ci: 250, tolerance: null } };
+  const at = (median, env) => check({ m: { metric: "m", median, p95: 0 } }, ci, env).failed;
+  assert.equal(at(200, {}), true);
+  assert.equal(at(200, { CI: "true" }), false);
+  assert.equal(at(251, { CI: "true" }), true);
+  const fps = { m: { unit: "fps", median: 60, p95: 60, budget: 58, higher_is_better: true, tolerance: null } };
+  const fpsAt = (median) => check({ m: { metric: "m", median, p95: 0 } }, fps).failed;
+  assert.equal(fpsAt(59), false);
+  assert.equal(fpsAt(40), true);
+});

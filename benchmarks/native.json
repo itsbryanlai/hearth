@@ -1,0 +1,34 @@
+{
+  "native.cold_start_ms": {
+    "unit": "ms", "median": 620, "p95": 651, "budget": 600, "budget_ci": 2700, "budget_stat": "median", "tolerance": null,
+    "note": "Window budget, release app. median/p95 are a local M-series sample (2 runs), for reference only. budget_ci 2700 is 1.3 x the runner's pre-fix sample (2076 ms)."
+  },
+  "native.open_thread_2000_turns_ms": {
+    "unit": "ms", "median": 128, "p95": 134, "budget": 150, "budget_ci": 1200, "budget_stat": "median", "tolerance": null,
+    "note": "First open of the 2,000-turn thread (IPC load, decode, first paint, two frames). budget_ci 1200 is 1.3 x the runner's pre-fix sample (914 ms)."
+  },
+  "native.diff_render_5000_lines_ms": {
+    "unit": "ms", "median": 249, "p95": 250, "budget": 200, "budget_ci": 430, "budget_stat": "median", "tolerance": null,
+    "note": "Whole-worktree diff of a 5,000-line file, from the Whole worktree click to the second frame after rows exist. Budget only: runner variance. budget_ci 430 is 1.3 x the runner's pre-fix sample (330 ms); the local sample is already over the 200 ms budget."
+  },
+  "native.idle_memory_5_threads_mb": {
+    "unit": "MB", "median": 150, "p95": 218, "budget": 200, "budget_ci": 260, "budget_stat": "median", "tolerance": null,
+    "note": "Footprint (phys_footprint, as Activity Monitor's Memory column) of the app, its children and the WebKit helper processes that started with it, after five threads and 5 s idle; median of 3 samples 2 s apart. budget_ci 260 is provisional: first CI footprint sample pending."
+  },
+  "native.idle_memory_rss_mb": {
+    "unit": "MB", "median": 145, "p95": 350, "budget": 200, "budget_stat": "median", "tolerance": null, "report_only": true,
+    "note": "Summed RSS of the same processes, for comparison with the footprint row only. RSS counts shared pages twice and swung 145-317 MB between near-identical runs."
+  },
+  "native.scroll_2000_turns_fps_p5": {
+    "unit": "fps", "median": 52.6, "p95": 52.6, "budget": 58, "budget_stat": "median", "tolerance": null, "higher_is_better": true, "report_only": true,
+    "note": "Below the 58 fps budget on the maintainer's Mac (52.6-55.6); needs an Instruments timeline. 4,000 px per second over 5 s; fps of the slowest 5% of frames."
+  },
+  "native.stream_frames_late": {
+    "unit": "frames", "median": 0, "p95": 0, "budget": 0, "budget_stat": "median", "tolerance": null, "report_only": true,
+    "note": "Frame intervals over 1.5 x the median while 200 deltas per second stream. Certified with Instruments on a Mac, not here."
+  },
+  "native.keystroke_to_frame_ms": {
+    "unit": "ms", "median": 1, "p95": 4, "budget": 16, "budget_stat": "p95", "tolerance": null, "report_only": true,
+    "note": "Synthetic input event to the next frame callback, 40 keystrokes in the composer of the open 2,000-turn thread. Certified with Instruments on a Mac, not here."
+  }
+}

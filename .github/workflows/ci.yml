@@ -76,8 +76,9 @@ jobs:
       - name: Egress test self-check (planted connections must be caught)
         run: bash tests/privacy/egress-test.sh --self-test
 
-  # Spec section 7.3: data-path budgets (store load, diffs, event latency) gate the build; the
-  # native-window spike only reports whether the app renders on this runner.
+  # Spec section 7.3: data-path budgets (store load, diffs, event latency) and the window budgets
+  # the runner can measure (cold start, thread open, diff render, idle memory) gate the build;
+  # scroll rate, late stream frames and keystroke latency are reported only.
   bench:
     runs-on: macos-15
     timeout-minutes: 40
@@ -127,10 +128,21 @@ jobs:
           node scripts/bench/check.mjs target/bench/rust.jsonl benchmarks/baseline.json | tee target/bench/summary.md >> "$GITHUB_STEP_SUMMARY"
           exit "${PIPESTATUS[0]}"
 
-      - name: Native window spike (not a gate)
+      - name: Native window benchmarks (cold start, thread open, diff render, idle memory)
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: bash scripts/bench/native-spike.sh target/bench/native
+        env:
+          BENCH_STREAM_SECONDS: ${{ github.event_name == 'push' && '60' || '15' }}
+        run: bash scripts/bench/native-run.sh target/bench/native
+
+      - name: Check native budgets
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -s target/bench/native.jsonl ]; then
+            echo "::error::native benchmarks produced no read-out (target/bench/native.jsonl is missing); see the step above and the bench artifact"
+            exit 1
+          fi
+          node scripts/bench/check.mjs target/bench/native.jsonl benchmarks/native.json | tee target/bench/native-summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -139,5 +151,7 @@ jobs:
           path: |
             target/bench/rust.jsonl
             target/bench/summary.md
+            target/bench/native.jsonl
+            target/bench/native-summary.md
             target/bench/native
           if-no-files-found: warn

@@ -4,9 +4,11 @@
 // Prints a markdown table; exits 1 if any metric is over its budget, more than its tolerance
 // (default 10%) worse than the baseline in median or p95, or missing from the results.
 //
-// Baseline shape: { "<metric>": { unit, median, p95, budget, budget_stat?, budget_ci?, tolerance?, runner? } }
+// Baseline shape: { "<metric>": { unit, median, p95, budget, budget_stat?, budget_ci?, tolerance?,
+//                                  higher_is_better?, report_only?, runner? } }
 // `budget_stat` is the statistic the budget limits ("median" by default). `budget_ci` replaces
-// `budget` when the CI environment variable is set.
+// `budget` when the CI environment variable is set. `higher_is_better` makes the budget a floor.
+// `report_only` rows are printed and never fail (not even when the result is missing).
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -26,7 +28,11 @@ export function check(results, baseline, env = {}) {
   for (const [metric, base] of Object.entries(baseline)) {
     const now = results[metric];
     if (!now) {
-      rows.push({ metric, status: "FAIL", note: "no result" });
+      rows.push(
+        base.report_only
+          ? { metric, unit: base.unit, status: "report", note: "no result" }
+          : { metric, status: "FAIL", note: "no result" },
+      );
       continue;
     }
     const budgetOnly = base.tolerance === null;
@@ -34,9 +40,13 @@ export function check(results, baseline, env = {}) {
     const stat = base.budget_stat ?? "median";
     const budget = env.CI && base.budget_ci != null ? base.budget_ci : base.budget;
     const reasons = [];
-    if (now[stat] > budget) reasons.push(`${stat} over budget`);
+    const over = base.higher_is_better ? now[stat] < budget : now[stat] > budget;
+    if (over) reasons.push(`${stat} ${base.higher_is_better ? "under" : "over"} budget`);
     for (const key of budgetOnly ? [] : ["median", "p95"]) {
-      if (now[key] > base[key] * (1 + tol)) reasons.push(`${key} regressed over ${tol * 100}%`);
+      const worse = base.higher_is_better
+        ? now[key] < base[key] * (1 - tol)
+        : now[key] > base[key] * (1 + tol);
+      if (worse) reasons.push(`${key} regressed over ${tol * 100}%`);
     }
     rows.push({
       metric,
@@ -45,7 +55,7 @@ export function check(results, baseline, env = {}) {
       baseline: `${base.median} / ${base.p95}`,
       now: `${now.median} / ${now.p95}`,
       delta: `${pct(now.median, base.median)} / ${pct(now.p95, base.p95)}`,
-      status: reasons.length ? "FAIL" : "ok",
+      status: reasons.length ? (base.report_only ? "report" : "FAIL") : "ok",
       note: reasons.join("; "),
     });
   }
@@ -53,6 +63,7 @@ export function check(results, baseline, env = {}) {
 }
 
 function pct(now, base) {
+  if (!base) return "n/a";
   const d = ((now - base) / base) * 100;
   return `${d >= 0 ? "+" : ""}${d.toFixed(1)}%`;
 }
