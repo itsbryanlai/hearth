@@ -327,24 +327,26 @@ impl Engine {
         let mut roots = config.roots;
         #[cfg(unix)]
         roots.extend(bridge::fallback_guard_root());
+        // A worktree root takes several `git` runs to validate, so it is added by a
+        // background thread (below) that holds the guard until it is done; only the
+        // cheap project roots are known before the window opens.
+        let mut worktrees: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
         for project in store.list_projects()? {
             let project_path = PathBuf::from(&project.path);
             for thread in store.list_threads(&project.id)? {
                 if let Some(path) = thread.worktree_path.as_deref()
                     && thread.cwd == path
-                    && let Ok(path) = hearth_core::git::validate_in(
-                        &project_path,
-                        &config.home,
-                        Path::new(path),
-                        thread.worktree_parent.as_deref().map(Path::new),
-                    )
                 {
-                    roots.push(path);
+                    worktrees.push((
+                        project_path.clone(),
+                        PathBuf::from(path),
+                        thread.worktree_parent.as_deref().map(PathBuf::from),
+                    ));
                 }
             }
             roots.push(project_path);
         }
-        Ok(Self {
+        let engine = Self {
             inner: Arc::new(Inner {
                 store: Mutex::new(store),
                 guard: Mutex::new(FsGuard::new(roots, config.home.clone())),
@@ -367,7 +369,28 @@ impl Engine {
                 #[cfg(unix)]
                 handoffs: Default::default(),
             }),
-        })
+        };
+        if !worktrees.is_empty() {
+            let inner = engine.inner.clone();
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut guard = lock(&inner.guard);
+                let _ = locked_tx.send(());
+                for (project, path, parent) in worktrees {
+                    if let Ok(path) = hearth_core::git::validate_in(
+                        &project,
+                        &inner.home,
+                        &path,
+                        parent.as_deref(),
+                    ) {
+                        guard.add_root(&path);
+                    }
+                }
+            });
+            // The guard is held before the engine is handed out, so no check sees a half-built list.
+            let _ = locked_rx.recv();
+        }
+        Ok(engine)
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, EngineError> {
