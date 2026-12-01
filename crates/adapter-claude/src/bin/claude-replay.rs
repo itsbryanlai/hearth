@@ -22,7 +22,13 @@ fn main() {
             .windows(2)
             .find(|pair| pair[0] == "--mcp-config")
             .expect("--mcp-config missing");
-        assert_eq!(serde_json::from_str::<Value>(&given[1]).unwrap(), expected);
+        // A config with secrets arrives as a file path, never as inline JSON.
+        let text = if given[1].starts_with('{') {
+            given[1].clone()
+        } else {
+            std::fs::read_to_string(&given[1]).unwrap()
+        };
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
         assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
     }
     for (name, value) in [
