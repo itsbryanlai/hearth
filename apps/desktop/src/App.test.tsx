@@ -183,6 +183,7 @@ test("model changes keep historical labels and accept only the acknowledged sele
   expect(radio("Default").getAttribute("aria-checked")).toBe("true");
   fireEvent.click(trigger());
   expect(screen.getByText("Reply model: prior-model")).toBeDefined();
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Another request" } });
   expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(false);
 
   let finishSend: () => void = () => {};
@@ -261,7 +262,7 @@ test("the header shows the model the agent reported after the first message", as
   const box = screen.getByLabelText("Message");
   fireEvent.change(box, { target: { value: "hi" } });
   fireEvent.keyDown(box, { key: "Enter", metaKey: true });
-  expect(await screen.findByText(/qwen4-max/)).toBeTruthy();
+  expect((await screen.findAllByText(/qwen4-max/)).length).toBeGreaterThan(0);
 });
 
 // Fails if Cmd+. does not cancel the running turn, or cancels when nothing runs.
