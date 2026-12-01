@@ -30,7 +30,10 @@ const NEW_THREAD_TITLE: &str = "New thread";
 
 #[cfg(unix)]
 mod bridge;
+mod diagnostics;
 mod ship_draft;
+
+pub use diagnostics::DiagnosticsConfig;
 
 type OpenUrl = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
@@ -81,6 +84,10 @@ struct Inner {
     /// The program and leading arguments of the local MCP helper, if enabled.
     mcp_helper: Mutex<Option<(PathBuf, Vec<String>)>>,
     snapshot_parent: Option<PathBuf>,
+    db_path: Option<PathBuf>,
+    diagnostics: Mutex<DiagnosticsConfig>,
+    /// The report the user last previewed; a save writes exactly this.
+    previewed: Mutex<Option<String>>,
     #[cfg(unix)]
     reviews: Mutex<HashMap<ThreadId, LiveReviewState>>,
     sink: Arc<dyn EventSink>,
@@ -345,6 +352,9 @@ impl Engine {
                 ship: Mutex::new(ShipConfig::default()),
                 mcp_helper: Mutex::new(None),
                 snapshot_parent,
+                db_path: config.db_path,
+                diagnostics: Mutex::new(DiagnosticsConfig::default()),
+                previewed: Mutex::new(None),
                 #[cfg(unix)]
                 reviews: Default::default(),
                 sink,

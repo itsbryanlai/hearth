@@ -8,11 +8,11 @@ mod coalesce;
 mod engine;
 
 pub use api::{
-    AgentStatus, EngineError, EventSink, HandoffDraft, InstalledAgent, Project, PullRequest,
-    ReviewTurn, ShipDraft, ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary,
-    TurnSnapshot, UsageRow, WorktreeInfo, WorktreeReview,
+    AgentStatus, DataSummary, EngineError, EventSink, HandoffDraft, InstalledAgent, Project,
+    PullRequest, ReviewTurn, ShipDraft, ThreadEventPayload, ThreadModels, ThreadSnapshot,
+    ThreadSummary, TurnSnapshot, UsageRow, WorktreeInfo, WorktreeReview,
 };
-pub use engine::{Engine, EngineConfig, ShipConfig};
+pub use engine::{DiagnosticsConfig, Engine, EngineConfig, ShipConfig};
 
 pub use hearth_core::snapshot::{
     DiffFile, DiffHunk, DiffRow, DiffRowKind, DiffStat, FileDiff, SplitRow,

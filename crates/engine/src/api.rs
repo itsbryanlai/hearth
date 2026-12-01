@@ -177,3 +177,15 @@ pub struct PullRequest {
     /// False when the branch already had a pull request that was reused.
     pub created: bool,
 }
+
+/// What "Delete all Hearth data" removes and what it leaves in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSummary {
+    pub data_dir: String,
+    pub size_bytes: u64,
+    /// Project folders Hearth does not remove.
+    pub projects: Vec<String>,
+    /// Worktrees Hearth made and does not remove.
+    pub worktrees: Vec<String>,
+}
