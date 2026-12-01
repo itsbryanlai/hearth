@@ -12,6 +12,7 @@ fn main() {
             "load_thread",
             "review_turns",
             "start_worktree_review",
+            "worktree_diff_stat",
             "worktree_diff_files",
             "worktree_diff_file",
             "release_worktree_review",

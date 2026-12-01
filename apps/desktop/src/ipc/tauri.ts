@@ -19,6 +19,7 @@ export function createTauriIpc(): Ipc {
     loadThread: (threadId) => invoke("load_thread", { threadId }),
     reviewTurns: (threadId) => invoke("review_turns", { threadId }),
     startWorktreeReview: (threadId) => invoke("start_worktree_review", { threadId }),
+    worktreeDiffStat: (threadId) => invoke("worktree_diff_stat", { threadId }),
     worktreeDiffFiles: (threadId, reviewId) => invoke("worktree_diff_files", { threadId, reviewId }),
     worktreeDiffFile: (threadId, reviewId, fileId) => invoke("worktree_diff_file", { threadId, reviewId, fileId }),
     releaseWorktreeReview: (threadId, reviewId) => invoke("release_worktree_review", { threadId, reviewId }),

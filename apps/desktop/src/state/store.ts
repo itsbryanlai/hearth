@@ -2,6 +2,7 @@ import type { AgentId, ApprovalDecision } from "@hearth/protocol";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   CommitResult,
+  DiffStat,
   PrDraft,
   PullRequest,
   PushResult,
@@ -40,6 +41,8 @@ export type AppState = {
   transcripts: Record<string, Transcript>;
   modelPickers: Record<string, ModelPickerState>;
   archivePending: Record<string, boolean>;
+  /** Per thread: changed files and lines against the worktree base; null when it has no worktree or the count failed. */
+  diffStats: Record<string, DiffStat | null>;
   activeThreadId: string | null;
   /** Asks the changes panel to show `path` as of a turn; `seq` rises on every call so a repeat still registers. */
   changesRequest: { threadId: string; turnIndex: number; path: string; seq: number } | null;
@@ -54,6 +57,8 @@ export type AppState = {
   turnDiffFile: Ipc["turnDiffFile"];
   draftHandoff: Ipc["draftHandoff"];
   openChangesAt(threadId: string, turnIndex: number, path: string): void;
+  /** Recounts the thread's changes; one request at a time per thread, and a result older than a newer request is dropped. */
+  refreshDiffStat(threadId: string): Promise<void>;
   init(): Promise<void>;
   addProject(path: string): Promise<void>;
   worktreeInfo(projectId: string): Promise<{ isGit: boolean; base: string | null; reason: string | null }>;
@@ -116,6 +121,8 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
   const pendingAnswers = new Set<string>();
   const archiveVersions = new Map<string, number>();
   const pendingCommits = new Set<string>();
+  const statsInFlight = new Set<string>();
+  const statsQueued = new Set<string>();
   const pendingSends = new Map<string, { modelUpdated: boolean }>();
   let unsubscribe: (() => void) | undefined;
 
@@ -215,6 +222,7 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       projects: [],
       threads: {},
       archivePending: {},
+      diffStats: {},
       transcripts: {},
       modelPickers: {},
       activeThreadId: null,
@@ -222,6 +230,29 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       changesRequest: null,
       openChangesAt(threadId, turnIndex, path) {
         set((s) => ({ changesRequest: { threadId, turnIndex, path, seq: (s.changesRequest?.seq ?? 0) + 1 } }));
+      },
+      async refreshDiffStat(threadId) {
+        if (statsInFlight.has(threadId)) {
+          // The running count may predate this request: count again once it returns.
+          statsQueued.add(threadId);
+          return;
+        }
+        const thread = Object.values(get().threads).flat().find((t) => t.id === threadId);
+        if (thread && thread.branch === null) {
+          set((s) => (s.diffStats[threadId] === null ? s : { diffStats: { ...s.diffStats, [threadId]: null } }));
+          return;
+        }
+        statsInFlight.add(threadId);
+        let stat: DiffStat | null | undefined;
+        try {
+          stat = await ipc.worktreeDiffStat(threadId);
+        } catch {
+          stat = undefined; // The counts are a convenience; keep what is shown.
+        } finally {
+          statsInFlight.delete(threadId);
+        }
+        if (statsQueued.delete(threadId)) return get().refreshDiffStat(threadId);
+        if (stat !== undefined) set((s) => ({ diffStats: { ...s.diffStats, [threadId]: stat } }));
       },
       flush,
       dispose() {
@@ -280,8 +311,11 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       async commitStaged(threadId, review, message) {
         if (pendingCommits.has(threadId)) throw new Error("A commit is already in progress for this thread.");
         pendingCommits.add(threadId);
-        try { return await ipc.commitStaged(threadId, review, message); }
-        finally { pendingCommits.delete(threadId); }
+        try {
+          const result = await ipc.commitStaged(threadId, review, message);
+          void get().refreshDiffStat(threadId);
+          return result;
+        } finally { pendingCommits.delete(threadId); }
       },
       pendingPushReview: (threadId) => ipc.pendingPushReview(threadId),
       confirmPushReview: (threadId, commit) => ipc.confirmPushReview(threadId, commit),
@@ -303,6 +337,7 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       },
       async selectThread(threadId) {
         set({ activeThreadId: threadId });
+        void get().refreshDiffStat(threadId);
         if (get().transcripts[threadId] || loading.has(threadId)) return;
         loading.add(threadId);
         const archiveVersion = archiveVersions.get(threadId);
@@ -452,6 +487,12 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
     };
   });
   store.subscribe((state, previous) => {
+    if (state.transcripts !== previous.transcripts) {
+      // A turn that just ended changed files: recount. Runs after the frame's set, never inside flush.
+      for (const [id, transcript] of Object.entries(state.transcripts)) {
+        if (previous.transcripts[id]?.running && !transcript.running) void state.refreshDiffStat(id);
+      }
+    }
     if (state.threads === previous.threads) return;
     listed = new Set(Object.values(state.threads).flatMap((list) => list.map((t) => t.id)));
   });

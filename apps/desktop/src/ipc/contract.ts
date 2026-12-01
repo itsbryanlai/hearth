@@ -83,6 +83,8 @@ export type UsageRow = {
   cacheWriteTokens: number;
 };
 export type ReviewTurn = { turnId: TurnId; label: string; available: boolean };
+/** Changed files and lines of a worktree against its saved base. */
+export type DiffStat = { files: number; added: number; deleted: number };
 export type WorktreeReview = { id: string; files: DiffFile[] };
 export type DiffFile = { id: string; path: string; oldPath: string | null; status: string };
 export type DiffRow = { kind: "context" | "delete" | "add" | "notice"; text: string; oldLine: number | null; newLine: number | null };
@@ -111,6 +113,8 @@ export interface Ipc {
   loadThread(threadId: ThreadId): Promise<ThreadSnapshot>;
   reviewTurns(threadId: ThreadId): Promise<ReviewTurn[]>;
   startWorktreeReview(threadId: ThreadId): Promise<string>;
+  /** Counts only; `null` for a thread without a worktree. Holds no review. */
+  worktreeDiffStat(threadId: ThreadId): Promise<DiffStat | null>;
   worktreeDiffFiles(threadId: ThreadId, reviewId: string): Promise<WorktreeReview | null>;
   worktreeDiffFile(threadId: ThreadId, reviewId: string, fileId: string): Promise<FileDiff | null>;
   releaseWorktreeReview(threadId: ThreadId, reviewId: string): Promise<void>;
