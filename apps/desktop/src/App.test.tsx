@@ -2,7 +2,7 @@ import type { AgentEvent, ApprovalDecision } from "@hearth/protocol";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import type { InstalledAgent, Ipc, ThreadEventPayload, ThreadModels, ThreadSnapshot } from "./ipc/contract";
+import type { DeleteBranchOutcome, RemoveWorktreeOutcome, InstalledAgent, Ipc, ThreadEventPayload, ThreadModels, ThreadSnapshot } from "./ipc/contract";
 import { createMockIpc } from "./ipc/mock";
 import { createAppStore, nextFrame } from "./state/store";
 
@@ -75,8 +75,8 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     archiveThread: vi.fn<Ipc["archiveThread"]>(async () => ({ ...THREAD, archived: true })),
     restoreThread: vi.fn<Ipc["restoreThread"]>(async () => THREAD),
     cleanupPath: vi.fn<Ipc["cleanupPath"]>(async () => null),
-    removeThreadWorktree: vi.fn(async () => {}),
-    deleteThreadBranch: vi.fn(async () => {}),
+    removeThreadWorktree: vi.fn(async (): Promise<RemoveWorktreeOutcome> => ({ kind: "done" })),
+    deleteThreadBranch: vi.fn(async (): Promise<DeleteBranchOutcome> => ({ kind: "done", tip: "abc123" })),
     listThreadModels: vi.fn(async (): Promise<ThreadModels> => ({ choices: [], selected: null, current: null })),
     setThreadModel: vi.fn<Ipc["setThreadModel"]>(async () => THREAD),
     draftHandoff: vi.fn<Ipc["draftHandoff"]>(async (threadId, target) => ({ threadId, sourceAgent: "claude-code", targetAgent: target, text: `Draft for ${target}` })),
@@ -607,10 +607,35 @@ test("archived worktree cleanup requires explicit confirmation", async () => {
   pickMenu("More actions", /Worktree cleanup/);
   await screen.findByText("Worktree: /tmp/example/tree");
   fireEvent.click(screen.getByRole("button", { name: "Remove worktree" }));
-  expect(screen.getByText("Remove the clean worktree at /tmp/example/tree?")).toBeTruthy();
+  expect(screen.getByText("Remove the worktree at /tmp/example/tree? Its branch is kept.")).toBeTruthy();
   expect(ipc.removeThreadWorktree).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
-  await vi.waitFor(() => expect(ipc.removeThreadWorktree).toHaveBeenCalledWith("th"));
+  await vi.waitFor(() => expect(ipc.removeThreadWorktree).toHaveBeenCalledWith("th", false));
+});
+
+// Fails if a dirty worktree is discarded without the separate danger click, or the file list is hidden.
+test("cleanup of a dirty worktree lists the files and only the danger click discards", async () => {
+  const thread = { ...THREAD, branch: "feature" };
+  const { ipc } = fakeIpc({ thread, lastSeq: 0, turns: [] });
+  ipc.listThreads.mockResolvedValue([thread]);
+  ipc.archiveThread.mockResolvedValue({ ...thread, archived: true });
+  ipc.cleanupPath.mockResolvedValue("/tmp/example/tree");
+  ipc.removeThreadWorktree.mockResolvedValueOnce({ kind: "needsConfirm", files: ["a.txt", "dir/b.txt"], more: 3, hidden: 1 });
+  await openThread(ipc);
+  pickMenu("More actions", "Archive thread");
+  await screen.findByRole("button", { name: "Restore" });
+  pickMenu("More actions", /Worktree cleanup/);
+  await screen.findByText("Worktree: /tmp/example/tree");
+  fireEvent.click(screen.getByRole("button", { name: "Remove worktree" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
+  await screen.findByText("dir/b.txt");
+  expect(screen.getByText(/This worktree has 5 uncommitted or ignored files/)).toBeTruthy();
+  expect(screen.getByText("+ 3 more")).toBeTruthy();
+  expect(screen.getByText("1 files hidden from Git status")).toBeTruthy();
+  expect(ipc.removeThreadWorktree).toHaveBeenCalledTimes(1);
+  expect(ipc.removeThreadWorktree).toHaveBeenLastCalledWith("th", false);
+  fireEvent.click(screen.getByRole("button", { name: "Remove and discard changes" }));
+  await vi.waitFor(() => expect(ipc.removeThreadWorktree).toHaveBeenLastCalledWith("th", true));
 });
 
 // Fails if pending archive accepts a message or a late history load revives the thread.
