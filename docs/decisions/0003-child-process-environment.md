@@ -29,6 +29,7 @@ Every child gets a cleared environment plus the variables below, and nothing els
 
 - Local commands (status, diff, worktree, snapshots): `PATH`, `HOME`, `GIT_TERMINAL_PROMPT=0`.
 - Commands that may touch the network (push): the same, plus `USER` and `SSH_AUTH_SOCK` if present, so an already signed-in `git` can reach its agent. Hearth never reads those values.
+- Which `git` runs: on macOS `/usr/bin/git` is the developer-tools shim, so Hearth asks it once, with an empty environment, for `--exec-path` and spawns the real binary found there. On any surprise it falls back to `git` on `PATH`. The environment above is the same either way.
 
 **gh** (`crates/core/src/github.rs`): the network set above (`PATH`, `HOME`, `GIT_TERMINAL_PROMPT=0`, `USER`, `SSH_AUTH_SOCK`) plus `GH_PROMPT_DISABLED=1`. No other variable is set.
 
