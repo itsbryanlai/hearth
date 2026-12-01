@@ -66,7 +66,7 @@ Hearth is built so that none of that is possible:
 
 ### 4.1 Core concepts
 
-- **Project**: a local git repository the user adds.
+- **Project**: a local git repository the user adds. Removing a project from Hearth deletes Hearth's records of it and its threads. The folder, its worktrees and branches stay on disk and are listed, so the user can remove them. Removal is refused while a thread of the project is running.
 - **Thread**: one conversation and unit of work in a project. It has a title, a working directory (repo root or its own worktree), and an ordered list of **turns**.
 - **Turn**: one user message, then the agent's streamed response (text, reasoning, tool calls, file edits, command runs, approvals). Each turn records **which agent and model** produced it.
 - **Agent session**: the live connection between a thread and one agent process. A thread can have several over its lifetime (after a model or agent switch). The Hearth transcript is the source of truth; agent sessions are disposable.
@@ -250,8 +250,8 @@ docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
 ### 7.3 How we measure
 
 - A dev-only **perf HUD** (frame times, long tasks, IPC latency) that is compiled out of release builds.
-- A **benchmark suite** runs in CI on a macOS runner and fails the build on a budget miss. It gates the data-path benches (store load, diffs, event latency), which also fail on regression beyond their tolerance, and the window budgets the runner can measure on the release app: cold start, opening a 2,000-turn thread, rendering a 5,000-line diff, and idle memory (and scroll rate, once it proves stable on the runner). The whole-worktree diff is checked against its budget only, because the runner's own variance exceeds the regression tolerance.
-- Streaming dropped frames and keystroke latency are measured and reported in CI but do not gate it: the CI VM itself misses frames at idle. They are certified on the maintainer's Mac with Xcode Instruments (Animation Hitches) before each release.
+- A **benchmark suite** runs in CI on a macOS runner and fails the build on a budget miss. It gates the data-path benches (store load, diffs, event latency), which also fail on regression beyond their tolerance, and the window budgets the runner can measure on the release app: cold start, opening a 2,000-turn thread, rendering a 5,000-line diff, and idle memory. The whole-worktree diff is checked against its budget only, because the runner's own variance exceeds the regression tolerance.
+- Streaming dropped frames, scroll rate and keystroke latency are measured and reported in CI but do not gate it: the CI VM itself misses frames at idle. They are certified on the maintainer's Mac with Xcode Instruments (Animation Hitches) before each release. Scroll rate counts display refreshes missed, so callback timing jitter inside one refresh does not count as a dropped frame.
 - A dropped frame in the streaming benchmark is filed as a bug, same as a crash.
 
 ---
@@ -284,7 +284,7 @@ Ordered by dependency, not dated: each one starts when the one before it is merg
 | M4 | Cross-agent hand-off (user-initiated) and the local MCP `hearth.handoff` tool with sub-threads. |
 | M5 | Performance pass against all budgets, local usage view, export diagnostics, signed and notarized build for the author's own Macs. |
 
-**v1 is done when:** every §3 item works on a clean Mac with only `claude`, `qwen`, `git`, and `gh` installed and signed in (or, for Qwen Code, set up with the user's own provider key); every §6 CI gate is green; and every §7 budget passes in CI.
+**v1 is done when:** every §3 item works on a clean Mac with only `claude`, `qwen`, `git`, and `gh` installed and signed in (or, for Qwen Code, set up with the user's own provider key); every §6 CI gate is green; and every §7 budget passes: in CI for the budgets §7.3 gates there, and on the maintainer's Mac, with the same benchmark script or Instruments, for the rest.
 
 ---
 
