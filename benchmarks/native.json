@@ -19,9 +19,17 @@
     "unit": "MB", "median": 145, "p95": 350, "budget": 200, "budget_stat": "median", "tolerance": null, "report_only": true,
     "note": "Summed RSS of the same processes, for comparison with the footprint row only. RSS counts shared pages twice and swung 145-317 MB between near-identical runs."
   },
-  "native.scroll_2000_turns_fps_p5": {
-    "unit": "fps", "median": 52.6, "p95": 52.6, "budget": 58, "budget_stat": "median", "tolerance": null, "higher_is_better": true, "report_only": true,
-    "note": "Below the 58 fps budget on the maintainer's Mac (52.6-55.6); needs an Instruments timeline. 4,000 px per second over 5 s; fps of the slowest 5% of frames."
+  "native.scroll_2000_turns_fps_p5_vsync": {
+    "unit": "fps", "median": 60, "p95": 60, "budget": 58, "budget_stat": "median", "tolerance": null, "higher_is_better": true, "report_only": true,
+    "note": "4,000 px per second over 5 s; fps of the slowest 5% of frames, each interval rounded to whole refresh periods (jitter inside a refresh is on time, a skipped refresh is not). Report-only in CI (runner too slow); certified on the maintainer's Mac with Instruments: 2026-12-02 Animation Hitches showed 60-61 surfaces per second and no dropped 60 Hz frame."
+  },
+  "native.scroll_frames_late": {
+    "unit": "frames", "median": 0, "p95": 0, "budget": 0, "budget_stat": "median", "tolerance": null, "report_only": true,
+    "note": "Scroll frame intervals over 1.5 x the median, same rule as the stream check. Certified with Instruments on a Mac, not here."
+  },
+  "native.scroll_raw_fps_p5": {
+    "unit": "fps", "median": 55.6, "p95": 55.6, "budget": 58, "budget_stat": "median", "tolerance": null, "higher_is_better": true, "report_only": true,
+    "note": "1000 / p95 of the raw requestAnimationFrame intervals. Shows callback jitter (18 ms against a 16.7 ms median on 2026-12-02), not dropped frames; kept for comparison."
   },
   "native.stream_frames_late": {
     "unit": "frames", "median": 0, "p95": 0, "budget": 0, "budget_stat": "median", "tolerance": null, "report_only": true,

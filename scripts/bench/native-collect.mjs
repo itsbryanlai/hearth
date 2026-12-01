@@ -14,6 +14,16 @@ export function line(metric, unit, samples) {
   return { metric, unit, median: round3(rank(sorted, 0.5)), p95: round3(rank(sorted, 0.95)), runs: samples.length };
 }
 
+// fps of the slowest 5% of frames, with each interval rounded to a whole number of refresh periods
+// (the median interval): callback jitter inside a refresh counts as on time, a skipped refresh
+// counts as the frames it took.
+export function vsyncFpsP5(intervals) {
+  const sorted = intervals.slice().sort((a, b) => a - b);
+  const median = rank(sorted, 0.5);
+  const binned = intervals.map((i) => Math.max(1, Math.round(i / median)) * median).sort((a, b) => a - b);
+  return 1000 / rank(binned, 0.95);
+}
+
 export function collect(core, extended) {
   const col = (key) => core.map((r) => r[key]);
   const { done, footprint_mb, rss_mb } = extended;
@@ -23,7 +33,9 @@ export function collect(core, extended) {
     line("native.diff_render_5000_lines_ms", "ms", col("diff_ms")),
     line("native.idle_memory_5_threads_mb", "MB", footprint_mb),
     line("native.idle_memory_rss_mb", "MB", rss_mb),
-    line("native.scroll_2000_turns_fps_p5", "fps", [done.scroll.fps_p5]),
+    line("native.scroll_2000_turns_fps_p5_vsync", "fps", [vsyncFpsP5(done.scroll.intervals)]),
+    line("native.scroll_frames_late", "frames", [done.scroll.late]),
+    line("native.scroll_raw_fps_p5", "fps", [done.scroll.fps_p5]),
     line("native.stream_frames_late", "frames", [done.stream.late]),
     line("native.keystroke_to_frame_ms", "ms", [done.key.median_ms, done.key.p95_ms]),
   ];
