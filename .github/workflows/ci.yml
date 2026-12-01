@@ -129,6 +129,7 @@ jobs:
           exit "${PIPESTATUS[0]}"
 
       - name: Native window benchmarks (cold start, thread open, diff render, idle memory)
+        if: ${{ !cancelled() }}
         env:
           BENCH_STREAM_SECONDS: ${{ github.event_name == 'push' && '60' || '15' }}
         run: bash scripts/bench/native-run.sh target/bench/native
