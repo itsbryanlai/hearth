@@ -66,7 +66,7 @@ Hearth is built so that none of that is possible:
 
 ### 4.1 Core concepts
 
-- **Project**: a local git repository the user adds.
+- **Project**: a local git repository the user adds. Removing a project from Hearth deletes Hearth's records of it and its threads. The folder, its worktrees and branches stay on disk and are listed, so the user can remove them. Removal is refused while a thread of the project is running.
 - **Thread**: one conversation and unit of work in a project. It has a title, a working directory (repo root or its own worktree), and an ordered list of **turns**.
 - **Turn**: one user message, then the agent's streamed response (text, reasoning, tool calls, file edits, command runs, approvals). Each turn records **which agent and model** produced it.
 - **Agent session**: the live connection between a thread and one agent process. A thread can have several over its lifetime (after a model or agent switch). The Hearth transcript is the source of truth; agent sessions are disposable.
