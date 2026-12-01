@@ -88,7 +88,7 @@ export function TranscriptView({ threadId, remembersApprovals }: {
     count: blocks.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (i) => estimate(blocks[i]),
-    overscan: 6,
+    overscan: 4,
     getItemKey: (i) => blocks[i]?.id ?? i,
   });
 
