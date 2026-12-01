@@ -103,10 +103,27 @@ export interface PrDraft { title: string; body: string }
 export interface ShipDraft { title: string; body: string }
 export interface PullRequest { url: string; created: boolean }
 
+/** What "Delete all Hearth data" removes (the data folder) and leaves in place. */
+export interface DataSummary {
+  dataDir: string;
+  sizeBytes: number;
+  /** Project folders Hearth does not remove. */
+  projects: string[];
+  /** Worktrees Hearth made and does not remove. */
+  worktrees: string[];
+}
+
 export interface Ipc {
   listAgents(): Promise<InstalledAgent[]>;
   /** Tokens and turns per agent and model, computed from the local database. */
   usageSummary(): Promise<UsageRow[]>;
+  /** A redacted report of versions, counts and recent failures, kept so a save writes exactly this text. */
+  diagnosticsPreview(): Promise<string>;
+  /** Writes the previewed report under the data folder and shows it in Finder; resolves to its path. */
+  diagnosticsSave(): Promise<string>;
+  dataSummary(): Promise<DataSummary>;
+  /** Removes the data folder and quits Hearth. */
+  deleteAllData(): Promise<void>;
   listProjects(): Promise<Project[]>;
   addProject(path: string): Promise<Project>;
   listThreads(projectId: ProjectId): Promise<ThreadSummary[]>;

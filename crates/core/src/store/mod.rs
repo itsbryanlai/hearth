@@ -847,6 +847,69 @@ impl Store {
     pub fn set_setting(&mut self, key: &str, value: &serde_json::Value) -> Result<()> {
         put_setting(&self.conn, key, value)
     }
+
+    /// Counts, setting names and the latest failures, for the diagnostics
+    /// report. No prompt, reply, tool output or error text is read.
+    pub fn diagnostic_facts(&self, failure_limit: usize) -> Result<DiagnosticFacts> {
+        let count = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
+        let mut stmt = self.conn.prepare("SELECT key FROM settings ORDER BY key")?;
+        let setting_keys = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT t.created_at, s.agent_id,
+                    CASE e.kind WHEN 'error' THEN 'error event'
+                         ELSE json_extract(e.payload_json, '$.stopReason') END
+             FROM events e
+             JOIN turns t ON t.id = e.turn_id
+             JOIN agent_sessions s ON s.id = t.agent_session_id
+             WHERE e.kind = 'error'
+                OR (e.kind = 'turn.end'
+                    AND json_extract(e.payload_json, '$.stopReason') IN ('refusal', 'maxTokens', 'maxTurnRequests'))
+             ORDER BY t.created_at DESC, t.rowid DESC, e.seq DESC
+             LIMIT ?1",
+        )?;
+        let failures = stmt
+            .query_map([failure_limit as i64], |r| {
+                Ok(FailureRow {
+                    at_ms: r.get(0)?,
+                    agent: r.get(1)?,
+                    kind: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(DiagnosticFacts {
+            projects: count("SELECT COUNT(*) FROM projects")?,
+            active_threads: count("SELECT COUNT(*) FROM threads WHERE status <> 'archived'")?,
+            archived_threads: count("SELECT COUNT(*) FROM threads WHERE status = 'archived'")?,
+            turns: count("SELECT COUNT(*) FROM turns")?,
+            events: count("SELECT COUNT(*) FROM events")?,
+            setting_keys,
+            failures,
+        })
+    }
+}
+
+/// An error event or a failed turn end, newest first in [`DiagnosticFacts`].
+/// Carries no message text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureRow {
+    /// When the turn started, in milliseconds since the epoch.
+    pub at_ms: i64,
+    pub agent: String,
+    /// `error event`, or the stop reason of a failed turn end.
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticFacts {
+    pub projects: i64,
+    pub active_threads: i64,
+    pub archived_threads: i64,
+    pub turns: i64,
+    pub events: i64,
+    pub setting_keys: Vec<String>,
+    pub failures: Vec<FailureRow>,
 }
 
 fn model_key(thread: &ThreadId) -> String {

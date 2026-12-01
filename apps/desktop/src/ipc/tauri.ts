@@ -10,6 +10,10 @@ export function createTauriIpc(): Ipc {
   return {
     listAgents: () => invoke("list_agents"),
     usageSummary: () => invoke("usage_summary"),
+    diagnosticsPreview: () => invoke("diagnostics_preview"),
+    diagnosticsSave: () => invoke("diagnostics_save"),
+    dataSummary: () => invoke("data_summary"),
+    deleteAllData: () => invoke("delete_all_data"),
     listProjects: () => invoke("list_projects"),
     addProject: (path) => invoke("add_project", { path }),
     listThreads: (projectId) => invoke("list_threads", { projectId }),

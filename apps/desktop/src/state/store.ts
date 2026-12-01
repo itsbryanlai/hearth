@@ -49,6 +49,10 @@ export type AppState = {
   changesRequest: { threadId: string; turnIndex: number; path: string; seq: number } | null;
   error: string | null;
   usageSummary: Ipc["usageSummary"];
+  diagnosticsPreview: Ipc["diagnosticsPreview"];
+  diagnosticsSave: Ipc["diagnosticsSave"];
+  dataSummary: Ipc["dataSummary"];
+  deleteAllData: Ipc["deleteAllData"];
   reviewTurns: Ipc["reviewTurns"];
   startWorktreeReview: Ipc["startWorktreeReview"];
   worktreeDiffFiles: Ipc["worktreeDiffFiles"];
@@ -290,6 +294,10 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
         }
       },
       usageSummary: () => ipc.usageSummary(),
+      diagnosticsPreview: () => ipc.diagnosticsPreview(),
+      diagnosticsSave: () => ipc.diagnosticsSave(),
+      dataSummary: () => ipc.dataSummary(),
+      deleteAllData: () => ipc.deleteAllData(),
       reviewTurns: (threadId) => ipc.reviewTurns(threadId),
       startWorktreeReview: (threadId) => {
         const previous = reviewStarts.get(threadId) ?? Promise.resolve();

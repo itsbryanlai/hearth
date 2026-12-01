@@ -115,7 +115,7 @@ pub(super) fn fallback_root() -> PathBuf {
 }
 
 /// One folder per data folder, so a sweep never touches another running Hearth.
-fn fallback_dir(data: &std::path::Path) -> PathBuf {
+pub(super) fn fallback_dir(data: &std::path::Path) -> PathBuf {
     let hash = data
         .as_os_str()
         .as_encoded_bytes()
@@ -156,6 +156,33 @@ pub(super) fn remove_stale_sockets(data: &std::path::Path, home: &std::path::Pat
         && let Ok(root) = fallback_root().canonicalize()
     {
         sweep(&fallback_dir(&canonical), &root, home);
+    }
+}
+
+/// Removes this data folder's fallback socket folder once it is empty (after
+/// [`remove_stale_sockets`]). Only the folder Hearth would create: inside the
+/// fallback root, never the root itself, never a link. A folder that still
+/// holds anything is left.
+pub(super) fn remove_fallback_dir(data: &std::path::Path, home: &std::path::Path) {
+    let Ok(canonical) = data.canonicalize() else {
+        return;
+    };
+    let Ok(root) = fallback_root().canonicalize() else {
+        return;
+    };
+    let Some(name) = fallback_dir(&canonical).file_name().map(ToOwned::to_owned) else {
+        return;
+    };
+    let dir = root.join(name);
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    let guard = FsGuard::new([root.clone()], home.to_path_buf());
+    if let Ok(checked) = guard.try_check(&dir)
+        && checked.as_path() != root
+        && checked.as_path() == dir
+    {
+        let _ = std::fs::remove_dir(&dir);
     }
 }
 

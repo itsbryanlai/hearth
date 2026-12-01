@@ -133,6 +133,10 @@ export function createMockIpc(options: Options = {}): Ipc {
       return [{ id: "qwen-code", label: "Qwen Code", status: { kind: "ready" }, remembersApprovals: true }];
     },
     usageSummary: async () => [],
+    diagnosticsPreview: async () => "Hearth diagnostics\nProjects: 1\n",
+    diagnosticsSave: async () => "/demo/exports/hearth-diagnostics.txt",
+    dataSummary: async () => ({ dataDir: "/demo/data", sizeBytes: 4096, projects: projects.map((p) => p.path), worktrees: [] }),
+    deleteAllData: async () => {},
     listProjects: async () => [...projects],
     async addProject(path) {
       const name = path.split("/").filter(Boolean).pop() ?? path;

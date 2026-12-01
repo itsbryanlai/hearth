@@ -3991,3 +3991,211 @@ async fn ship_draft_allows_one_at_a_time_and_stops_on_request() {
     let stopped = first.await.unwrap().unwrap_err();
     assert!(stopped.to_string().contains("stopped"));
 }
+
+/// A data folder with a seeded store: one project and a worktree thread whose
+/// transcript holds a secret prompt and reply, plus an error and a refusal
+/// whose messages carry a project path and a token.
+struct Seeded {
+    _tmp: tempfile::TempDir,
+    data: PathBuf,
+    home: PathBuf,
+    project: PathBuf,
+    worktree: PathBuf,
+}
+
+fn seeded() -> Seeded {
+    use hearth_core::store::{NewEvent, NewThread, Store, TurnRole};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (data, home) = (base.join("data"), base.join("home"));
+    let (project, worktree) = (base.join("ProjectNameZ"), base.join("wt-keep"));
+    for dir in [&data, &home, &project, &worktree] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(project.join("keep.txt"), "project file").unwrap();
+    std::fs::write(worktree.join("keep.txt"), "worktree file").unwrap();
+    let mut store = Store::open(&data.join("hearth.db")).unwrap();
+    store
+        .set_setting(
+            &format!("push-review:{}/secretdir", worktree.display()),
+            &serde_json::json!("abc"),
+        )
+        .unwrap();
+    let p = store.add_project(&project, "ProjectNameZ").unwrap();
+    let thread = store
+        .create_thread_with_session(
+            &p.id,
+            NewThread {
+                title: "SECRET_TITLE",
+                cwd: worktree.to_str().unwrap(),
+                worktree_path: Some(worktree.to_str().unwrap()),
+                branch: Some("secret-branch"),
+                ..NewThread::default()
+            },
+            &AgentId::QwenCode,
+        )
+        .unwrap();
+    let session = store.latest_agent_session(&thread.id).unwrap().unwrap();
+    let user = store
+        .start_turn(&thread.id, &session.id, TurnRole::User, None)
+        .unwrap();
+    store
+        .set_turn_input(&user.id, &say("SECRET_PROMPT"))
+        .unwrap();
+    let turn = store
+        .start_turn(&thread.id, &session.id, TurnRole::Assistant, None)
+        .unwrap();
+    let event = |event| NewEvent { event, raw: None };
+    store
+        .append_events(
+            &turn.id,
+            &[
+                event(AgentEvent::TextDelta {
+                    text: "SECRET_REPLY".into(),
+                }),
+                event(AgentEvent::Error {
+                    message: format!(
+                        "SECRET_PHRASE failed in {}/src/lib.rs, notes.md and \"{}/dir with space/f.txt\" key abcdef0123456789abcdef0123456789",
+                        project.display(),
+                        base.display()
+                    ),
+                }),
+                event(AgentEvent::TurnEnd {
+                    stop_reason: StopReason::Refusal,
+                }),
+            ],
+        )
+        .unwrap();
+    Seeded {
+        _tmp: tmp,
+        data,
+        home,
+        project,
+        worktree,
+    }
+}
+
+fn seeded_engine(s: &Seeded) -> Engine {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    Engine::new(
+        EngineConfig {
+            db_path: Some(s.data.join("hearth.db")),
+            home: s.home.clone(),
+            roots: vec![s.data.clone()],
+            agents: vec![],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap()
+}
+
+// Fails if the report leaks transcript text, a project or branch name, a path
+// or a token, or loses the counts and the failures it exists to show.
+#[tokio::test]
+async fn diagnostics_report_has_counts_and_redacted_failures_only() {
+    let s = seeded();
+    let report = seeded_engine(&s).diagnostics_preview().await.unwrap();
+    for secret in [
+        "SECRET_PROMPT",
+        "SECRET_REPLY",
+        "SECRET_TITLE",
+        "secret-branch",
+        "ProjectNameZ",
+        "SECRET_PHRASE",
+        "notes.md",
+        "dir with space",
+        "secretdir",
+        "lib.rs",
+        "abcdef0123456789",
+        s.project.to_str().unwrap(),
+    ] {
+        assert!(!report.contains(secret), "leaked {secret}:\n{report}");
+    }
+    for shown in [
+        "Projects: 1",
+        "Threads: 1 active, 0 archived",
+        "Turns: 2",
+        "push-review x1",
+        "qwen-code error event",
+        "qwen-code turn ended: refusal",
+    ] {
+        assert!(report.contains(shown), "missing {shown}:\n{report}");
+    }
+}
+
+// Fails if the saved file is not under <data>/exports with mode 0600, differs
+// from the previewed text, or Finder is not pointed at that exact file.
+#[tokio::test]
+async fn diagnostics_save_writes_the_preview_under_exports_and_reveals_it() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    let revealed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = revealed.clone();
+    engine.set_diagnostics_config(hearth_engine::DiagnosticsConfig {
+        reveal: Arc::new(move |path| {
+            sink.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }),
+        now: Arc::new(|| std::time::UNIX_EPOCH + Duration::from_secs(1_796_121_000)),
+    });
+    assert_eq!(
+        engine.diagnostics_save().await.unwrap_err().to_string(),
+        "Preview the report first."
+    );
+    let preview = engine.diagnostics_preview().await.unwrap();
+    // The store changes after the user looked; the file must still be what they saw.
+    engine.add_project(s.home.to_str().unwrap()).unwrap();
+    let saved = PathBuf::from(engine.diagnostics_save().await.unwrap());
+    let expected = s
+        .data
+        .join("exports/hearth-diagnostics-20261201-103000.txt");
+    assert_eq!(saved, expected);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), preview);
+    let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(*revealed.lock().unwrap(), vec![expected]);
+}
+
+// Fails if delete leaves the data folder behind, touches a project folder or a
+// worktree, or the summary does not list what stays.
+#[tokio::test]
+async fn delete_all_data_removes_only_the_data_folder() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    std::fs::write(s.data.join("extra.bin"), vec![0u8; 10]).unwrap();
+    let summary = engine.data_summary().unwrap();
+    assert_eq!(summary.data_dir, s.data.to_string_lossy());
+    assert!(summary.size_bytes >= 10);
+    assert_eq!(summary.projects, vec![s.project.to_string_lossy()]);
+    assert_eq!(summary.worktrees, vec![s.worktree.to_string_lossy()]);
+    engine.delete_all_data().await.unwrap();
+    assert!(!s.data.exists());
+    assert_eq!(
+        std::fs::read_to_string(s.project.join("keep.txt")).unwrap(),
+        "project file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.worktree.join("keep.txt")).unwrap(),
+        "worktree file"
+    );
+}
+
+// Fails if delete stops anything or removes anything when a project folder
+// sits inside the data folder (it would delete the user's work).
+#[tokio::test]
+async fn delete_all_data_refuses_when_a_project_is_inside_the_data_folder() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    let inner = s.data.join("my-project");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("work.txt"), "work").unwrap();
+    engine.add_project(inner.to_str().unwrap()).unwrap();
+    let err = engine.delete_all_data().await.unwrap_err();
+    assert!(err.to_string().contains("Nothing was changed"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(inner.join("work.txt")).unwrap(),
+        "work"
+    );
+    assert!(s.data.join("hearth.db").exists());
+    assert_eq!(engine.list_projects().unwrap().len(), 2);
+}

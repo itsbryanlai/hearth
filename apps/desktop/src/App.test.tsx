@@ -54,6 +54,10 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
   const ipc = {
     listAgents: vi.fn(async (): Promise<InstalledAgent[]> => [{ ...CLAUDE, remembersApprovals: true }]),
     usageSummary: vi.fn<Ipc["usageSummary"]>(async () => []),
+    diagnosticsPreview: vi.fn<Ipc["diagnosticsPreview"]>(async () => ""),
+    diagnosticsSave: vi.fn<Ipc["diagnosticsSave"]>(async () => ""),
+    dataSummary: vi.fn<Ipc["dataSummary"]>(async () => ({ dataDir: "", sizeBytes: 0, projects: [], worktrees: [] })),
+    deleteAllData: vi.fn<Ipc["deleteAllData"]>(async () => {}),
     listProjects: vi.fn(async () => [{ id: "p", name: "proj", path: "/work/proj" }]),
     addProject: vi.fn(),
     listThreads: vi.fn<Ipc["listThreads"]>(async () => [THREAD]),
