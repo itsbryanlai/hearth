@@ -3,26 +3,15 @@
 #[path = "harness.rs"]
 mod harness;
 
-use hearth_core::store::{NewEvent, NewThread, Store, TurnRole};
-use hearth_protocol::{
-    AgentEvent, AgentId, PermissionMode, StopReason, ToolKind, ToolStatus, UserInput,
-};
+use hearth_core::store::{NewThread, Store, TurnRole};
+use hearth_protocol::{AgentId, PermissionMode};
 use std::path::Path;
 use std::time::Instant;
 
 const TURNS: usize = 2000;
 
-/// A fixed-seed generator so every run builds the same thread.
-struct Lcg(u64);
-impl Lcg {
-    fn next(&mut self, n: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) % n
-    }
-}
+#[path = "seed/mod.rs"]
+mod seed;
 
 fn build(db: &Path) -> hearth_protocol::ThreadId {
     let mut store = Store::open(db).unwrap();
@@ -48,70 +37,13 @@ fn build(db: &Path) -> hearth_protocol::ThreadId {
             None,
         )
         .unwrap();
-    let mut rng = Lcg(42);
-    for i in 0..TURNS / 2 {
-        let user = store
-            .start_turn(&thread.id, &session, TurnRole::User, None)
-            .unwrap();
-        store
-            .set_turn_input(
-                &user.id,
-                &UserInput::Text {
-                    text: format!("request number {i}"),
-                },
-            )
-            .unwrap();
-        let turn = store
-            .start_turn(&thread.id, &session, TurnRole::Assistant, None)
-            .unwrap();
-        let mut events = vec![NewEvent {
-            event: AgentEvent::ReasoningDelta {
-                text: "thinking about the request".into(),
-            },
-            raw: None,
-        }];
-        for chunk in 0..(3 + rng.next(5)) {
-            let text = format!(
-                "chunk {chunk} {}",
-                "word ".repeat(20 + rng.next(60) as usize)
-            );
-            events.push(NewEvent {
-                event: AgentEvent::TextDelta { text },
-                raw: None,
-            });
-        }
-        let call = format!("call-{i}");
-        events.push(NewEvent {
-            event: AgentEvent::ToolStart {
-                tool_call_id: call.clone(),
-                tool: "read".into(),
-                tool_kind: ToolKind::Read,
-                title: "Read a file".into(),
-            },
-            raw: None,
-        });
-        events.push(NewEvent {
-            event: AgentEvent::ToolOutput {
-                tool_call_id: call.clone(),
-                text: "line\n".repeat(30),
-            },
-            raw: None,
-        });
-        events.push(NewEvent {
-            event: AgentEvent::ToolEnd {
-                tool_call_id: call,
-                status: ToolStatus::Completed,
-            },
-            raw: None,
-        });
-        events.push(NewEvent {
-            event: AgentEvent::TurnEnd {
-                stop_reason: StopReason::EndTurn,
-            },
-            raw: None,
-        });
-        store.append_events(&turn.id, &events).unwrap();
-    }
+    seed::add_turns(
+        &mut store,
+        &thread.id,
+        &session,
+        TURNS / 2,
+        &mut seed::Lcg(42),
+    );
     thread.id
 }
 
