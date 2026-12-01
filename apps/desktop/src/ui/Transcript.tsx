@@ -91,7 +91,7 @@ export function TranscriptView({ threadId, remembersApprovals }: {
               data-group={notes[row.index]?.group || undefined}
               style={{ transform: `translateY(${row.start}px)` }}
             >
-              <BlockView block={block} threadId={threadId} turnIndex={notes[row.index]?.turnIndex ?? -1} remembersApprovals={remembersApprovals} onAnswer={(id, d) => void answer(id, d)} />
+              <BlockView block={block} threadId={threadId} turnIndex={notes[row.index]?.turnIndex ?? -1} remembersApprovals={remembersApprovals} streaming={transcript.running && row.index === blocks.length - 1} onAnswer={(id, d) => void answer(id, d)} />
             </div>
           );
         })}

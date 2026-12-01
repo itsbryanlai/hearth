@@ -2,6 +2,7 @@ import type { ApprovalDecision } from "@hearth/protocol";
 import { useState } from "react";
 import { useApp } from "../state/context";
 import type { Block } from "../state/transcript";
+import { Markdown } from "./Markdown";
 import { Icon, type IconName } from "./kit";
 
 function Disclosure({
@@ -156,9 +157,12 @@ export function BlockView({
   threadId,
   turnIndex,
   remembersApprovals,
+  streaming = false,
   onAnswer,
 }: {
   block: Block;
+  /** True for the last block of a running turn: its text is still growing. */
+  streaming?: boolean;
   threadId: string;
   turnIndex: number;
   remembersApprovals: boolean;
@@ -173,7 +177,7 @@ export function BlockView({
         </div>
       );
     case "text":
-      return <div className="block text">{block.text}</div>;
+      return <div className="block text md"><Markdown text={block.text} streaming={streaming} /></div>;
     case "reasoning":
     case "tool":
     case "fileEdit":
