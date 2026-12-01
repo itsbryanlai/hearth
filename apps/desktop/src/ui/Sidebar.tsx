@@ -4,6 +4,7 @@ import { useApp } from "../state/context";
 import { threadStatus } from "../state/threadStatus";
 import { AddProjectDialog } from "./dialogs/AddProjectDialog";
 import { NewThreadDialog } from "./dialogs/NewThreadDialog";
+import { SettingsDialog } from "./dialogs/SettingsDialog";
 import { UsageDialog } from "./dialogs/UsageDialog";
 import { AgentGlyph } from "./kit/AgentGlyph";
 import { Icon } from "./kit/Icon";
@@ -19,7 +20,7 @@ function underParents(list: ThreadSummary[]): ThreadSummary[] {
 
 const STATUS_TEXT = { approval: "needs approval", running: "working", idle: "" } as const;
 
-type DialogState = { kind: "new"; projectId: string } | { kind: "usage" } | { kind: "project" } | null;
+type DialogState = { kind: "new"; projectId: string } | { kind: "usage" } | { kind: "settings" } | { kind: "project" } | null;
 
 export function Sidebar() {
   const projects = useApp((s) => s.projects);
@@ -98,12 +99,14 @@ export function Sidebar() {
       </div>
       <div className="sb-foot">
         <button type="button" className="btn ghost sm" onClick={() => setDialog({ kind: "usage" })}><Icon name="bars" /> Usage</button>
+        <button type="button" className="btn ghost icon" aria-label="Settings" onClick={() => setDialog({ kind: "settings" })}><Icon name="gear" /></button>
         <button type="button" className="btn ghost sm" aria-pressed={showArchived} onClick={() => setShowArchived(!showArchived)}>{showArchived ? "Hide archived" : "Show archived"}</button>
         <span className="grow" />
         <button type="button" className="btn ghost icon" aria-label="Add project" onClick={() => setDialog({ kind: "project" })}><Icon name="folder" /></button>
       </div>
       {dialog?.kind === "new" ? <NewThreadDialog projectId={dialog.projectId} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === "usage" ? <UsageDialog onClose={() => setDialog(null)} /> : null}
+      {dialog?.kind === "settings" ? <SettingsDialog onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === "project" ? <AddProjectDialog onClose={() => setDialog(null)} /> : null}
     </nav>
   );
