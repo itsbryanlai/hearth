@@ -88,13 +88,23 @@ pub(super) struct Ready {
     waited: std::sync::atomic::AtomicBool,
 }
 
+/// How long after the ready line the first prompt still waits.
+pub(super) const READY_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
 /// The longest the first prompt waits for the agent to have Hearth's tools.
 pub(super) const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Ready {
-    /// Holds the first prompt until the helper reported ready, `READY_WAIT`
-    /// passed or `cancelled` fired. Later calls return at once.
-    pub(super) async fn wait(&self, running: &super::RunningTurn, bound: std::time::Duration) {
+    /// Holds the first prompt until the helper reported ready and `settle`
+    /// more has passed (the agent registers the tools a moment after the
+    /// helper answers), `bound` in all has passed, or `cancelled` fired.
+    /// Later calls return at once.
+    pub(super) async fn wait(
+        &self,
+        running: &super::RunningTurn,
+        bound: std::time::Duration,
+        settle: std::time::Duration,
+    ) {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         if self.waited.swap(true, AcqRel) {
             return;
@@ -108,7 +118,15 @@ impl Ready {
             // Register before the checks, so a wake between check and await is kept.
             ready.as_mut().enable();
             cancelled.as_mut().enable();
-            if self.flag.load(Acquire) || running.cancel_requested.load(Acquire) {
+            if running.cancel_requested.load(Acquire) {
+                return;
+            }
+            if self.flag.load(Acquire) {
+                tokio::select! {
+                    () = tokio::time::sleep(settle) => {}
+                    () = &mut cancelled => {}
+                    () = &mut deadline => {}
+                }
                 return;
             }
             tokio::select! {

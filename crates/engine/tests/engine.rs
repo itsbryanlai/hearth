@@ -3022,10 +3022,45 @@ async fn open_pr_without_gh_says_how_to_install() {
     assert!(error.to_string().contains("Install GitHub CLI (gh)"));
 }
 
-/// Wraps the Qwen adapter and keeps the MCP helper command each session was offered.
+/// Wraps the Qwen adapter and keeps the MCP helper command each session was offered
+/// and how many prompts reached the agent.
 struct McpRecording {
     inner: QwenAdapter,
     offered: std::sync::Mutex<Vec<McpServerSpec>>,
+    prompts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Counts the prompts sent to the wrapped session.
+struct CountingSession {
+    inner: Arc<dyn AgentSession>,
+    prompts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AgentSession for CountingSession {
+    fn prompt(&self, input: UserInput) -> AgentFuture<'_, Result<Box<dyn AgentStream>, String>> {
+        self.prompts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.prompt(input)
+    }
+    fn reopen_after_forced_end(&self) -> bool {
+        self.inner.reopen_after_forced_end()
+    }
+    fn turn_completed(&self) {
+        self.inner.turn_completed();
+    }
+    fn is_own_mcp_request(&self, request: &ApprovalRequest, server: &str) -> bool {
+        self.inner.is_own_mcp_request(request, server)
+    }
+    fn answer_approval<'a>(
+        &'a self,
+        request: &'a ApprovalRequest,
+        decision: ApprovalDecision,
+    ) -> AgentFuture<'a, Result<(), String>> {
+        self.inner.answer_approval(request, decision)
+    }
+    fn cancel(&self) -> AgentFuture<'_, Result<(), String>> {
+        self.inner.cancel()
+    }
 }
 
 impl AgentAdapter for McpRecording {
@@ -3041,7 +3076,16 @@ impl AgentAdapter for McpRecording {
         mcp: Option<&'a McpServerSpec>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         self.offered.lock().unwrap().extend(mcp.cloned());
-        self.inner.open_session(cwd, resume_id, passthrough, mcp)
+        let prompts = self.prompts.clone();
+        let opened = self.inner.open_session(cwd, resume_id, passthrough, mcp);
+        Box::pin(async move {
+            let mut opened = opened.await?;
+            opened.session = Arc::new(CountingSession {
+                inner: opened.session,
+                prompts,
+            });
+            Ok(opened)
+        })
     }
 }
 
@@ -3139,6 +3183,7 @@ async fn mcp_engine(
             opened: Default::default(),
         })),
         offered: Default::default(),
+        prompts: Default::default(),
     });
     let (tx, rx) = mpsc::unbounded_channel();
     let engine = Engine::new(
@@ -3213,30 +3258,53 @@ async fn bridge_line(spec: &McpServerSpec, request: serde_json::Value) -> serde_
     serde_json::from_str(&line).unwrap()
 }
 
-/// No agent event arrives in a short window (the stub answers a prompt within
-/// milliseconds; the wait it is held by lasts seconds).
-async fn assert_quiet(rx: &mut mpsc::UnboundedReceiver<ThreadEventPayload>, what: &str) {
-    let quiet = tokio::time::timeout(Duration::from_millis(400), rx.recv())
-        .await
-        .is_err();
-    assert!(quiet, "{what}");
+/// Yields until the engine has stored the turn and is at (or past) the prompt
+/// step: from there to the prompt call there is no await, so a prompt that is
+/// not held has been counted by the time this returns.
+async fn until_turn_started(w: &World, thread: &ThreadId) {
+    loop {
+        let status = hearth_core::store::Store::open(&w.db)
+            .unwrap()
+            .get_thread(thread)
+            .unwrap()
+            .status;
+        if status == hearth_core::store::ThreadStatus::Running {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+fn prompts_sent(adapter: &McpRecording) -> usize {
+    adapter.prompts.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 // Fails if the first prompt goes out before the helper reported ready (agents that
-// register tools late would then miss Hearth's tools).
+// register tools late would then miss Hearth's tools), or does not go once it did.
 #[tokio::test]
 async fn mcp_first_prompt_waits_for_the_ready_line() {
     let w = world();
     let (engine, adapter, thread, _, mut rx) = mcp_engine(&w, &["acp-cancel.jsonl"]).await;
+    engine.set_mcp_ready_wait(Duration::from_secs(3600));
+    engine.set_mcp_ready_settle(Duration::ZERO);
     let held = async {
         let spec = offered_spec(&adapter).await;
-        // A bridge round trip and many yields: the turn has had every chance to start.
+        until_turn_started(&w, &thread).await;
         ask_bridge(&spec, None, "thread_info").await;
-        assert_quiet(&mut rx, "the prompt went out before ready").await;
+        assert_eq!(
+            prompts_sent(&adapter),
+            0,
+            "the prompt went out before ready"
+        );
         report_ready_when_offered(&adapter, None).await;
     };
     let (sent, ()) = tokio::join!(engine.send_message(&thread, say("count")), held);
     sent.unwrap();
+    assert_eq!(
+        prompts_sent(&adapter),
+        1,
+        "the prompt did not go after ready"
+    );
     until(&mut rx, |_| true).await;
     engine.cancel_turn(&thread).await.unwrap();
 }
@@ -3245,9 +3313,10 @@ async fn mcp_first_prompt_waits_for_the_ready_line() {
 #[tokio::test]
 async fn mcp_first_prompt_goes_after_the_bound_without_a_ready_line() {
     let w = world();
-    let (engine, _adapter, thread, _, mut rx) = mcp_engine(&w, &["acp-cancel.jsonl"]).await;
+    let (engine, adapter, thread, _, mut rx) = mcp_engine(&w, &["acp-cancel.jsonl"]).await;
     engine.set_mcp_ready_wait(Duration::from_millis(50));
     engine.send_message(&thread, say("count")).await.unwrap();
+    assert_eq!(prompts_sent(&adapter), 1);
     until(&mut rx, |_| true).await;
     engine.cancel_turn(&thread).await.unwrap();
 }
@@ -3257,14 +3326,43 @@ async fn mcp_first_prompt_goes_after_the_bound_without_a_ready_line() {
 #[tokio::test]
 async fn mcp_wrong_token_ready_line_does_not_release_and_stop_ends_the_wait() {
     let w = world();
-    let (engine, adapter, thread, _, mut rx) = mcp_engine(&w, &["acp-cancel.jsonl"]).await;
+    let (engine, adapter, thread, _, _rx) = mcp_engine(&w, &["acp-cancel.jsonl"]).await;
+    engine.set_mcp_ready_wait(Duration::from_secs(3600));
     let held = async {
+        until_turn_started(&w, &thread).await;
         report_ready_when_offered(&adapter, Some("wrong-token")).await;
-        assert_quiet(&mut rx, "a wrong token released the prompt").await;
+        assert_eq!(
+            prompts_sent(&adapter),
+            0,
+            "a wrong token released the prompt"
+        );
         engine.cancel_turn(&thread).await.unwrap();
     };
     let (sent, ()) = tokio::join!(engine.send_message(&thread, say("count")), held);
     sent.unwrap();
+    assert_eq!(prompts_sent(&adapter), 0, "Stop did not end the wait");
+}
+
+// Fails if the prompt goes out right at the ready line instead of after the settle
+// (the settle is made endless here, so only Stop ends it).
+#[tokio::test]
+async fn mcp_first_prompt_waits_the_settle_after_the_ready_line() {
+    let w = world();
+    let (engine, adapter, thread, _, _rx) = mcp_engine(&w, &["acp-cancel.jsonl"]).await;
+    engine.set_mcp_ready_wait(Duration::from_secs(3600));
+    engine.set_mcp_ready_settle(Duration::from_secs(3600));
+    let held = async {
+        until_turn_started(&w, &thread).await;
+        report_ready_when_offered(&adapter, None).await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(prompts_sent(&adapter), 0, "the prompt skipped the settle");
+        engine.cancel_turn(&thread).await.unwrap();
+    };
+    let (sent, ()) = tokio::join!(engine.send_message(&thread, say("count")), held);
+    sent.unwrap();
+    assert_eq!(prompts_sent(&adapter), 0);
 }
 
 fn token_of(spec: &McpServerSpec) -> String {
