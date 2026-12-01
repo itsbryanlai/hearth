@@ -75,3 +75,69 @@ jobs:
         run: bash tests/privacy/egress-test.sh
       - name: Egress test self-check (planted connections must be caught)
         run: bash tests/privacy/egress-test.sh --self-test
+
+  # Spec section 7.3: data-path budgets (store load, diffs, event latency) gate the build; the
+  # native-window spike only reports whether the app renders on this runner.
+  bench:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: bench-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            bench-${{ runner.os }}-
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Budget checker tests
+        run: node --test scripts/bench/check.test.mjs
+
+      - name: Benchmarks (store load, diffs, event latency)
+        env:
+          BENCH_OUT: target/bench/rust.jsonl
+          BENCH_STREAM_SECONDS: ${{ github.event_name == 'push' && '60' || '10' }}
+        run: |
+          rm -f target/bench/rust.jsonl
+          cargo bench -p hearth-core -p hearth-engine --bench budgets
+
+      - name: Check budgets and baseline
+        run: |
+          node scripts/bench/check.mjs target/bench/rust.jsonl benchmarks/baseline.json | tee target/bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Native window spike (not a gate)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/bench/native-spike.sh target/bench/native
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bench
+          path: |
+            target/bench/rust.jsonl
+            target/bench/summary.md
+            target/bench/native
+          if-no-files-found: warn
