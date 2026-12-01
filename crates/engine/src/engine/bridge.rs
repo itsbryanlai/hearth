@@ -19,6 +19,10 @@
 //! At most `MAX_CONNECTIONS` calls are served at once (more are refused with an
 //! error), and a client has `READ_TIMEOUT` to send its request line.
 //!
+//! When the helper has answered the agent's `tools/list` it sends one line
+//! `{token, "ready": true}`; the engine holds a session's first prompt (at most
+//! two seconds) until then, because some agents register tools only after that.
+//!
 //! The `handoff` tool asks the user to confirm (Hearth's own approval on the
 //! calling thread), then runs the task as a sub-thread of the same checkout and
 //! returns the sub-thread's final message. Every call that passes the token is
@@ -75,9 +79,51 @@ struct PendingHandoff {
     answer: oneshot::Sender<ApprovalDecision>,
 }
 
+/// Whether the agent has fetched Hearth's tool list (the helper says so once).
+#[derive(Default)]
+pub(super) struct Ready {
+    flag: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+    /// The first prompt of a session waits at most once.
+    waited: std::sync::atomic::AtomicBool,
+}
+
+/// The longest the first prompt waits for the agent to have Hearth's tools.
+pub(super) const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Ready {
+    /// Holds the first prompt until the helper reported ready, `READY_WAIT`
+    /// passed or `cancelled` fired. Later calls return at once.
+    pub(super) async fn wait(&self, running: &super::RunningTurn, bound: std::time::Duration) {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        if self.waited.swap(true, AcqRel) {
+            return;
+        }
+        let deadline = tokio::time::sleep(bound);
+        tokio::pin!(deadline);
+        loop {
+            let ready = self.notify.notified();
+            let cancelled = running.cancelled.notified();
+            tokio::pin!(ready, cancelled);
+            // Register before the checks, so a wake between check and await is kept.
+            ready.as_mut().enable();
+            cancelled.as_mut().enable();
+            if self.flag.load(Acquire) || running.cancel_requested.load(Acquire) {
+                return;
+            }
+            tokio::select! {
+                () = &mut ready => {}
+                () = &mut cancelled => {}
+                () = &mut deadline => return,
+            }
+        }
+    }
+}
+
 struct Shared {
     thread: ThreadId,
     token: String,
+    ready: Arc<Ready>,
     /// The assistant turn the agent is in, so a call lands in the transcript.
     turn: Mutex<Option<TurnId>>,
     inner: Weak<Inner>,
@@ -274,6 +320,7 @@ impl Bridge {
         let shared = Arc::new(Shared {
             thread: thread.clone(),
             token,
+            ready: Arc::default(),
             turn: Mutex::new(None),
             inner: Arc::downgrade(inner),
         });
@@ -290,6 +337,10 @@ impl Bridge {
                 config_path,
             },
         }))
+    }
+
+    pub(super) fn ready(&self) -> Arc<Ready> {
+        self.shared.ready.clone()
     }
 
     pub(super) fn set_turn(&self, turn: &TurnId) {
@@ -360,7 +411,14 @@ async fn serve(stream: UnixStream, shared: Arc<Shared>) {
         .get("token")
         .and_then(Value::as_str)
         .is_some_and(|token| same(token, &shared.token));
-    let reply = if authorized {
+    let reply = if authorized && request.get("ready").and_then(Value::as_bool) == Some(true) {
+        shared
+            .ready
+            .flag
+            .store(true, std::sync::atomic::Ordering::Release);
+        shared.ready.notify.notify_waiters();
+        json!({"ok": true})
+    } else if authorized {
         let tool = request.get("tool").and_then(Value::as_str).unwrap_or("");
         let arguments = request.get("arguments").cloned().unwrap_or(Value::Null);
         let logged = log_start(&shared, tool, &arguments);
