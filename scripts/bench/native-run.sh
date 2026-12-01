@@ -12,7 +12,8 @@
 # scroll, keystroke latency and the streamed frames.
 #
 # Gates (scripts/bench/native.json): cold start, thread open, diff render, idle memory (footprint). Reported
-# only: scroll fps, late stream frames, keystroke latency. Certified on a Mac with Instruments.
+# only: scroll fps (vsync-rounded p5, late frames, raw jitter rate), late stream frames, keystroke
+# latency. Scroll and streaming are certified on a Mac with Instruments.
 #
 # Usage: scripts/bench/native-run.sh [out-dir]   (default: target/bench/native; results go to
 # <out-dir>/../native.jsonl)

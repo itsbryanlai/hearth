@@ -141,7 +141,16 @@
       el.scrollTop = range - ((t * 4) % range); // 4,000 px per second, upwards
     });
     const sorted = intervals.slice().sort((a, b) => a - b);
-    return { frames: intervals.length, fps_p5: 1000 / pick(sorted, 0.95), p95_ms: pick(sorted, 0.95) };
+    const median = pick(sorted, 0.5);
+    // The raw intervals go along so native-collect.mjs can score them by whole refresh periods.
+    return {
+      frames: intervals.length,
+      fps_p5: 1000 / pick(sorted, 0.95),
+      p95_ms: pick(sorted, 0.95),
+      median_ms: median,
+      late: intervals.filter((x) => x > 1.5 * median).length,
+      intervals: intervals.map((x) => Math.round(x * 100) / 100),
+    };
   }
 
   async function keystrokes() {
