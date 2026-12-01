@@ -4,8 +4,8 @@ use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{QwenAdapter, QwenLauncher};
 use hearth_engine::{
     DiffFile, DiffStat, Engine, EngineConfig, EventSink, FileDiff, HandoffDraft, InstalledAgent,
-    Project, PullRequest, ReviewTurn, ShipConfig, ThreadEventPayload, ThreadModels, ThreadSnapshot,
-    ThreadSummary, UsageRow, WorktreeReview,
+    Project, PullRequest, ReviewTurn, ShipConfig, ShipDraft, ThreadEventPayload, ThreadModels,
+    ThreadSnapshot, ThreadSummary, UsageRow, WorktreeReview,
 };
 use hearth_protocol::{
     AgentId, ApprovalDecision, ApprovalId, ProjectId, ThreadId, TurnId, UserInput,
@@ -291,6 +291,30 @@ async fn pr_draft(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<PrDr
 }
 
 #[tauri::command]
+async fn draft_commit_message(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<ShipDraft, String> {
+    let engine = engine.inner().clone();
+    engine.draft_commit_message(&thread_id).await.map_err(show)
+}
+
+#[tauri::command]
+async fn draft_pull_request(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<ShipDraft, String> {
+    let engine = engine.inner().clone();
+    engine.draft_pull_request(&thread_id).await.map_err(show)
+}
+
+#[tauri::command]
+async fn cancel_ship_draft(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<(), String> {
+    engine.cancel_ship_draft(&thread_id);
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_pr(
     engine: State<'_, Engine>,
     thread_id: ThreadId,
@@ -511,6 +535,9 @@ fn main() {
             confirm_push_review,
             push_branch,
             pr_draft,
+            draft_commit_message,
+            draft_pull_request,
+            cancel_ship_draft,
             open_pr,
             list_thread_models,
             set_thread_model,

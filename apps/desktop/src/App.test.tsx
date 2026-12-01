@@ -83,6 +83,9 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     confirmPushReview: vi.fn<Ipc["confirmPushReview"]>(async () => {}),
     pushBranch: vi.fn<Ipc["pushBranch"]>(async () => ({ remote: "origin", branch: "main", head: "abc" })),
     prDraft: vi.fn<Ipc["prDraft"]>(async () => ({ title: "Subject", body: "Body" })),
+    draftCommitMessage: vi.fn<Ipc["draftCommitMessage"]>(async () => ({ title: "feat: drafted", body: "Why it changed." })),
+    draftPullRequest: vi.fn<Ipc["draftPullRequest"]>(async () => ({ title: "feat: drafted pr", body: "PR body." })),
+    cancelShipDraft: vi.fn<Ipc["cancelShipDraft"]>(async () => {}),
     openPr: vi.fn<Ipc["openPr"]>(async () => ({ url: "https://github.com/o/r/pull/1", created: true })),
     sendMessage: vi.fn(async () => THREAD),
     answerApproval: vi.fn(async () => {}),
@@ -734,6 +737,27 @@ test("switching threads clears the review and empty stage cannot be committed", 
   await screen.findByText("No staged files.");
   expect((screen.getByRole("button", { name: "Commit staged files" }) as HTMLButtonElement).disabled).toBe(true);
   expect(ipc.commitStaged).not.toHaveBeenCalled();
+});
+
+// Fails if a draft does not fill an untouched commit field, or silently overwrites text the user typed.
+test("drafting a commit message fills an untouched field and asks before replacing typed text", async () => {
+  const { ipc } = fakeIpc();
+  ipc.stagedReview.mockResolvedValue({ branch: "feature", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] });
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
+  await screen.findByText("Branch: feature");
+  const field = () => screen.getByLabelText("Commit message") as HTMLTextAreaElement;
+  fireEvent.click(screen.getAllByRole("button", { name: /^Draft with/ })[0]!);
+  await vi.waitFor(() => expect(field().value).toBe("feat: drafted\n\nWhy it changed."));
+  fireEvent.change(field(), { target: { value: "my own words" } });
+  fireEvent.click(screen.getAllByRole("button", { name: /^Draft with/ })[0]!);
+  await screen.findByText("Replace your text with the draft?");
+  expect(field().value).toBe("my own words");
+  fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+  expect(field().value).toBe("my own words");
+  fireEvent.click(screen.getAllByRole("button", { name: /^Draft with/ })[0]!);
+  fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
+  expect(field().value).toBe("feat: drafted\n\nWhy it changed.");
 });
 
 // Fails if opening the panel pushes or opens a PR, or a click sends anything but the edited title and body.
