@@ -191,7 +191,7 @@ struct World {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
+    let out = std::process::Command::new(hearth_core::git::program())
         .arg("-C")
         .arg(dir)
         .args([

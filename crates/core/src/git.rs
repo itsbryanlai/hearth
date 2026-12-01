@@ -2,7 +2,7 @@
 use crate::fsguard::FsGuard;
 use hearth_protocol::ThreadId;
 use serde::{Deserialize, Serialize};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -72,8 +72,66 @@ impl From<&str> for CommitError {
     }
 }
 
+/// The Git executable to spawn. On macOS `/usr/bin/git` is a shim that looks up the
+/// developer tools on every start, which costs more than many Git commands; the
+/// real binary sits next to the exec path the shim reports. Resolved once per
+/// process; any surprise falls back to the PATH name `git`.
+pub fn program() -> &'static OsStr {
+    static PROGRAM: std::sync::OnceLock<OsString> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        resolve_program(
+            cfg!(target_os = "macos"),
+            std::env::var_os("PATH").as_deref(),
+            |path| path.is_file(),
+            || {
+                let out = Command::new(SHIM)
+                    .env_clear()
+                    .arg("--exec-path")
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()?;
+                out.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            },
+        )
+    })
+}
+
+const SHIM: &str = "/usr/bin/git";
+
+fn resolve_program(
+    macos: bool,
+    path: Option<&OsStr>,
+    is_file: impl Fn(&Path) -> bool,
+    exec_path: impl FnOnce() -> Option<String>,
+) -> OsString {
+    let fallback = OsString::from("git");
+    if !macos {
+        return fallback;
+    }
+    let first = std::env::split_paths(path.unwrap_or_default())
+        .map(|dir| dir.join("git"))
+        .find(|candidate| is_file(candidate));
+    if first.as_deref() != Some(Path::new(SHIM)) {
+        return fallback;
+    }
+    let Some(exec) = exec_path() else {
+        return fallback;
+    };
+    match Path::new(&exec)
+        .parent()
+        .and_then(Path::parent)
+        .map(|prefix| prefix.join("bin/git"))
+    {
+        Some(real) if is_file(&real) => real.into_os_string(),
+        _ => fallback,
+    }
+}
+
 fn local_command(cwd: &Path, home: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = Command::new(program());
     command
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -398,7 +456,7 @@ pub fn push_branch(cwd: &Path, home: &Path) -> Result<PushResult, String> {
     let remote = remote_for(cwd, home, &branch)?;
     // Push exactly the commit that was resolved (and reviewed), not whatever HEAD is later.
     let refspec = format!("{head}:refs/heads/{branch}");
-    let output = network_command("git", cwd, home)
+    let output = network_command(program(), cwd, home)
         .args(["push", &remote, &refspec])
         .stdin(Stdio::null())
         .output()
@@ -875,4 +933,65 @@ pub fn delete_worktree_branch(
     Ok(DeleteBranchOutcome::Deleted {
         tip: tip.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+
+    // Fails if the shim is bypassed when it is not the first git, or if a missing
+    // real binary does not fall back to plain `git`.
+    #[test]
+    fn resolves_the_real_git_only_behind_the_macos_shim() {
+        let real = "/Library/Developer/CommandLineTools/usr/bin/git";
+        // (macos, PATH, existing files, exec-path answer, expected)
+        type Case<'a> = (bool, &'a str, &'a [&'a str], Option<&'a str>, &'a str);
+        let cases: [Case<'_>; 6] = [
+            (
+                true,
+                "/usr/bin:/bin",
+                &[SHIM, real],
+                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                real,
+            ),
+            (
+                true,
+                "/opt/homebrew/bin:/usr/bin",
+                &["/opt/homebrew/bin/git", SHIM, real],
+                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                "git",
+            ),
+            (
+                true,
+                "/usr/bin",
+                &[SHIM],
+                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                "git",
+            ),
+            (true, "/usr/bin", &[SHIM, real], None, "git"),
+            (
+                false,
+                "/usr/bin",
+                &[SHIM, real],
+                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                "git",
+            ),
+            (
+                true,
+                "/bin",
+                &[],
+                Some("/Library/Developer/CommandLineTools/usr/libexec/git-core"),
+                "git",
+            ),
+        ];
+        for (macos, path, files, answer, expected) in cases {
+            let got = resolve_program(
+                macos,
+                Some(OsStr::new(path)),
+                |p| files.iter().any(|f| Path::new(f) == p),
+                || answer.map(str::to_owned),
+            );
+            assert_eq!(got, OsString::from(expected), "PATH={path} macos={macos}");
+        }
+    }
 }
