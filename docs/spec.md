@@ -247,10 +247,11 @@ docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
 - Heavy work (diffing, highlighting big files, markdown for long blocks) runs in Rust or a Web Worker, never on the UI thread.
 - SQLite writes are batched off the UI path; reads use prepared statements and indexes on `(thread_id, seq)`.
 
-### 7.3 How we measure (locally only)
+### 7.3 How we measure
 
 - A dev-only **perf HUD** (frame times, long tasks, IPC latency) that is compiled out of release builds.
-- A **benchmark suite** that replays recorded agent sessions (`fixtures/`) at fixed speed and checks the budgets. It runs in CI on macOS runners and fails the build on regression beyond 10%.
+- A **benchmark suite** runs in CI on a macOS runner and fails the build on a budget miss. It gates the data-path benches (store load, diffs, event latency), which also fail on regression beyond their tolerance, and the window budgets the runner can measure on the release app: cold start, opening a 2,000-turn thread, rendering a 5,000-line diff, and idle memory (and scroll rate, once it proves stable on the runner). The whole-worktree diff is checked against its budget only, because the runner's own variance exceeds the regression tolerance.
+- Streaming dropped frames and keystroke latency are measured and reported in CI but do not gate it: the CI VM itself misses frames at idle. They are certified on the maintainer's Mac with Xcode Instruments (Animation Hitches) before each release.
 - A dropped frame in the streaming benchmark is filed as a bug, same as a crash.
 
 ---
