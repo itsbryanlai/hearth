@@ -62,13 +62,14 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     loadThread: vi.fn<Ipc["loadThread"]>(async () => snapshot),
     reviewTurns: vi.fn<Ipc["reviewTurns"]>(async () => []),
     startWorktreeReview: vi.fn<Ipc["startWorktreeReview"]>(async () => "review"),
+    worktreeDiffStat: vi.fn<Ipc["worktreeDiffStat"]>(async () => null),
     worktreeDiffFiles: vi.fn<Ipc["worktreeDiffFiles"]>(async () => null),
     worktreeDiffFile: vi.fn<Ipc["worktreeDiffFile"]>(async () => null),
     releaseWorktreeReview: vi.fn<Ipc["releaseWorktreeReview"]>(async () => {}),
     turnDiffFiles: vi.fn<Ipc["turnDiffFiles"]>(async () => null),
     turnDiffFile: vi.fn<Ipc["turnDiffFile"]>(async () => null),
-    archiveThread: vi.fn(async () => ({ ...THREAD, archived: true })),
-    restoreThread: vi.fn(async () => THREAD),
+    archiveThread: vi.fn<Ipc["archiveThread"]>(async () => ({ ...THREAD, archived: true })),
+    restoreThread: vi.fn<Ipc["restoreThread"]>(async () => THREAD),
     cleanupPath: vi.fn<Ipc["cleanupPath"]>(async () => null),
     removeThreadWorktree: vi.fn(async () => {}),
     deleteThreadBranch: vi.fn(async () => {}),
@@ -97,6 +98,14 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     act(() => emit({ threadId, turnId: "t1", seq, event }));
   return { ipc: ipc as Ipc & typeof ipc, send, sendFor };
 }
+
+/** Opens a header menu by its button and picks an item. */
+function pickMenu(trigger: string | RegExp, item: string | RegExp) {
+  fireEvent.click(screen.getByRole("button", { name: trigger }));
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
+const radio = (name: string) => screen.getByRole("menuitemradio", { name });
 
 async function openThread(ipc: Ipc, f = frames()) {
   const store = createAppStore(ipc, { raf: f.raf });
@@ -134,8 +143,9 @@ test("model changes keep historical labels and accept only the acknowledged sele
     ],
   });
   const { f } = await openThread(ipc);
-  fireEvent.click(screen.getByRole("button", { name: "Choose model" }));
-  const picker = await screen.findByRole("combobox", { name: "Model" });
+  const trigger = () => screen.getByRole("button", { name: /Model/ });
+  fireEvent.click(trigger());
+  await screen.findByRole("menuitemradio", { name: "Sonnet" });
 
   let refresh: () => void = () => {};
   ipc.listThreadModels.mockImplementationOnce(() => new Promise((resolve) => {
@@ -150,27 +160,28 @@ test("model changes keep historical labels and accept only the acknowledged sele
     });
   }));
   ipc.setThreadModel.mockRejectedValueOnce(new Error("The model change was rejected."));
-  fireEvent.change(picker, { target: { value: "sonnet" } });
+  fireEvent.click(radio("Sonnet"));
   expect((await screen.findByRole("alert")).textContent).toBe("The model change was rejected.");
   expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
   await act(async () => refresh());
 
-  expect(picker).toBeInstanceOf(HTMLSelectElement);
-  if (!(picker instanceof HTMLSelectElement)) throw new Error("Expected a model select");
-  expect(picker.value).toBe("opus");
-  expect(within(picker).queryByRole("option", { name: "Sonnet" })).toBeNull();
-  expect(within(picker).getByRole("option", { name: "Haiku" })).toBeDefined();
+  fireEvent.click(trigger());
+  expect(radio("Opus").getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("menuitemradio", { name: "Sonnet" })).toBeNull();
+  expect(radio("Haiku")).toBeDefined();
 
   let acknowledge: () => void = () => {};
   ipc.setThreadModel.mockImplementationOnce(() => new Promise((resolve) => {
     acknowledge = () => resolve(THREAD);
   }));
-  fireEvent.change(picker, { target: { value: "default" } });
+  fireEvent.click(radio("Default"));
   expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
   await act(async () => acknowledge());
 
   expect(ipc.setThreadModel).toHaveBeenLastCalledWith("th", "default");
-  expect(picker.value).toBe("default");
+  fireEvent.click(trigger());
+  expect(radio("Default").getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(trigger());
   expect(screen.getByText("Reply model: prior-model")).toBeDefined();
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Another request" } });
   expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(false);
@@ -184,8 +195,8 @@ test("model changes keep historical labels and accept only the acknowledged sele
   await send({ kind: "text.delta", text: "Live reply" }, 3, "observed-model");
   f.run();
   await act(async () => finishSend());
-  expect(screen.getByRole("button", { name: "Updated thread title" })).toBeDefined();
-  expect(screen.getByText(/claude-code · observed-model/)).toBeDefined();
+  expect(screen.getByRole("button", { name: /^Updated thread title/ })).toBeDefined();
+  expect(screen.getByText(/Claude Code · observed-model/)).toBeDefined();
   expect(screen.getByText("Reply model: observed-model")).toBeDefined();
 });
 
@@ -288,7 +299,7 @@ test("the mock backend drives a thread from send to the end of the turn", async 
   const ipc = createMockIpc({ schedule: (s) => void steps.push(s) });
   const store = createAppStore(ipc, { raf: f.raf });
   render(<App store={store} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Fix flaky auth test" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Fix flaky auth test/ }));
   await screen.findByText(/timing race in the session refresh/);
 
   const box = screen.getByLabelText("Message");
@@ -339,14 +350,14 @@ test.each([
     ipc.createThread.mockResolvedValue({ ...THREAD, agent: expected });
     const store = createAppStore(ipc);
     render(<App store={store} />);
-    const button = await screen.findByRole("button", { name: "+ Thread" });
+    const button = await screen.findByRole("button", { name: "New thread" });
     await vi.waitFor(() => expect(button).not.toHaveProperty("disabled", true));
     fireEvent.click(button);
-    const selector = screen.getByRole("combobox", { name: "Agent" });
+    const selector = await screen.findByRole("radiogroup", { name: "Agent" });
     if (status.kind === "ready") {
-      fireEvent.change(selector, { target: { value: CLAUDE.id } });
+      fireEvent.click(within(selector).getByRole("radio", { name: /Claude Code/ }));
     } else {
-      expect(within(selector).getByRole("option", { name: /Claude Code.*unsupported version 1.0.0/ }))
+      expect(within(selector).getByRole("radio", { name: /Claude Code.*unsupported version 1.0.0/ }))
         .toHaveProperty("disabled", true);
     }
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Create thread" })).not.toHaveProperty("disabled", true));
@@ -364,13 +375,13 @@ test.each([
   ipc.worktreeInfo.mockResolvedValue({ isGit: true, base: "main", reason: null });
   ipc.createThread.mockResolvedValue(THREAD);
   render(<App store={createAppStore(ipc)} />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Thread" }));
-  const directory = await screen.findByRole("combobox", { name: "Working directory" });
-  expect(directory).toHaveProperty("value", "worktree");
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
+  const directory = await screen.findByRole("radiogroup", { name: "Working directory" });
+  expect(within(directory).getByRole("radio", { name: /New worktree/ }).getAttribute("aria-checked")).toBe("true");
   fireEvent.change(screen.getByRole("textbox", { name: "Base" }), { target: { value: "topic" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Worktree parent" }), { target: { value: "/tmp/trees" } });
   if (mode === "repo") {
-    fireEvent.change(directory, { target: { value: "repo" } });
+    fireEvent.click(within(directory).getByRole("radio", { name: /Work in repo/ }));
     expect(screen.queryByRole("textbox", { name: "Worktree parent" })).toBeNull();
   }
   fireEvent.click(screen.getByRole("button", { name: "Create thread" }));
@@ -385,7 +396,7 @@ test("worktree creation retains inputs after failure and closes after retry", as
   ipc.createThread.mockImplementationOnce(() => new Promise((_, reject) => { rejectCreation = reject; }));
   ipc.createThread.mockResolvedValueOnce(THREAD);
   render(<App store={createAppStore(ipc)} />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Thread" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
   const base = await screen.findByRole("textbox", { name: "Base" });
   const parent = screen.getByRole("textbox", { name: "Worktree parent" });
   fireEvent.change(base, { target: { value: "topic" } });
@@ -445,9 +456,9 @@ test("an event for an unlisted sub-thread lists it under its parent without drop
   await sendFor("kid", { kind: "text.delta", text: "hi" });
   f.run();
   const row = await screen.findByRole("button", { name: /Hand-off: write docs/ });
-  expect(row.textContent?.startsWith("↳ ")).toBe(true);
-  const names = screen.getAllByRole("button", { name: /Thread one|Unrelated|Hand-off/ }).map((b) => b.textContent);
-  expect(names.map((n) => n?.replace(/^↳ /, "").split(" · ")[0])).toEqual(["Thread one", "Hand-off: write docs", "Unrelated"]);
+  expect(row.classList.contains("child")).toBe(true);
+  const names = screen.getAllByRole("button", { name: /Thread one|Unrelated|Hand-off/ }).map((b) => b.querySelector(".t-title")?.textContent);
+  expect(names).toEqual(["Thread one", "Hand-off: write docs", "Unrelated"]);
 });
 
 // Fails if every frame refetches the thread lists although all events are for listed threads.
@@ -465,16 +476,16 @@ test("events for listed threads never reload the thread lists", async () => {
 // Fails if the latest turn or selected file cannot be reviewed and closing loses the composer.
 test("opens changes and selects a historical turn and file", async () => {
   const { ipc } = fakeIpc();
-  ipc.reviewTurns.mockResolvedValue([{ turnId: "old", label: "Earlier", available: true }, { turnId: "new", label: "Latest", available: false }]);
+  ipc.reviewTurns.mockResolvedValue([{ turnId: "old", label: "Earlier", available: true }, { turnId: "new", label: "Latest", available: true }]);
   ipc.turnDiffFiles.mockImplementation(async (_thread, turn) => [{ id: turn, path: `${turn}.txt`, oldPath: null, status: "modified" }]);
   ipc.turnDiffFile.mockImplementation(async (_thread, _turn, file) => ({ binary: false, hunks: [{ header: "@@", rows: [{ kind: "add", text: `${file} content`, oldLine: null, newLine: 1 }], splitRows: [{ left: null, right: 0, notice: null }] }] }));
   await openThread(ipc);
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "draft" } });
   fireEvent.click(screen.getByRole("button", { name: "Changes" }));
-  expect(await screen.findByText("old content", { exact: false })).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Turn"), { target: { value: "new" } });
   expect(await screen.findByText("new content", { exact: false })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Close changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Earlier" }));
+  expect(await screen.findByText("old content", { exact: false })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
   expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("draft");
 });
 
@@ -502,11 +513,11 @@ test("keeps unavailable and empty turn results scoped to the selection", async (
   await openThread(ipc);
   fireEvent.click(screen.getByRole("button", { name: "Changes" }));
   expect(await screen.findByText("No files changed in this turn.")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Turn"), { target: { value: "old" } });
-  fireEvent.change(screen.getByLabelText("Turn"), { target: { value: "new" } });
+  fireEvent.click(screen.getByRole("button", { name: "Earlier" }));
+  fireEvent.click(screen.getByRole("button", { name: "Latest" }));
   await act(async () => resolveOld(null));
   expect(await screen.findByText("No files changed in this turn.")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Turn"), { target: { value: "old" } });
+  fireEvent.click(screen.getByRole("button", { name: "Earlier" }));
   await act(async () => resolveOld(null));
   expect(await screen.findByText("Snapshot unavailable for this turn.")).toBeTruthy();
 });
@@ -525,12 +536,12 @@ test("refreshes and releases worktree reviews while preserving turn changes", as
   await openThread(ipc);
   fireEvent.click(screen.getByRole("button", { name: "Changes" }));
   expect(await screen.findByText(/historical/)).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "worktree" } });
+  fireEvent.click(screen.getByRole("button", { name: "Whole worktree" }));
   expect(await screen.findByText(/worktree one/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await vi.waitFor(() => expect(ipc.releaseWorktreeReview).toHaveBeenCalledWith("th", "one"));
   expect(await screen.findByText(/worktree two/)).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "turn" } });
+  fireEvent.click(screen.getByRole("button", { name: "By turn" }));
   await vi.waitFor(() => expect(ipc.releaseWorktreeReview).toHaveBeenCalledWith("th", "two"));
   expect(await screen.findByText(/historical/)).toBeTruthy();
 });
@@ -545,11 +556,11 @@ test("releases a late worktree reservation after closing changes", async () => {
   ipc.worktreeDiffFiles.mockResolvedValue({ id: "review", files: [] });
   await openThread(ipc);
   fireEvent.click(screen.getByRole("button", { name: "Changes" }));
-  fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "worktree" } });
+  fireEvent.click(screen.getByRole("button", { name: "Whole worktree" }));
   await vi.waitFor(() => expect(ipc.startWorktreeReview).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole("button", { name: "Close changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
   fireEvent.click(screen.getByRole("button", { name: "Changes" }));
-  fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "worktree" } });
+  fireEvent.click(screen.getByRole("button", { name: "Whole worktree" }));
   expect(ipc.startWorktreeReview).toHaveBeenCalledTimes(1);
   await act(async () => resolveStart("late"));
   expect(ipc.releaseWorktreeReview).toHaveBeenCalledWith("th", "late");
@@ -564,13 +575,13 @@ test("archive hides a thread while keeping its history available for restore", a
   const ipc = createMockIpc();
   const store = createAppStore(ipc);
   render(<App store={store} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Fix flaky auth test" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Fix flaky auth test/ }));
   await screen.findByText("It is a timing race in the session refresh.");
-  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  pickMenu("More actions", "Archive thread");
   await vi.waitFor(() => expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(true));
-  expect(screen.queryByRole("button", { name: "Fix flaky auth test (archived)" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Fix flaky auth test/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Show archived" }));
-  expect(screen.getByRole("button", { name: "Fix flaky auth test (archived)" })).toBeTruthy();
+  expect(within(screen.getByRole("button", { name: /Fix flaky auth test/ })).getByText("archived")).toBeTruthy();
   expect(screen.getByText("It is a timing race in the session refresh.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Restore" }));
   await vi.waitFor(() => expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(false));
@@ -578,12 +589,15 @@ test("archive hides a thread while keeping its history available for restore", a
 
 // Fails if worktree removal starts before the user confirms the exact path.
 test("archived worktree cleanup requires explicit confirmation", async () => {
-  const { ipc } = fakeIpc();
+  const thread = { ...THREAD, branch: "feature" };
+  const { ipc } = fakeIpc({ thread, lastSeq: 0, turns: [] });
+  ipc.listThreads.mockResolvedValue([thread]);
+  ipc.archiveThread.mockResolvedValue({ ...thread, archived: true });
   ipc.cleanupPath.mockResolvedValue("/tmp/example/tree");
   await openThread(ipc);
-  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-  await screen.findByRole("button", { name: "Worktree cleanup" });
-  fireEvent.click(screen.getByRole("button", { name: "Worktree cleanup" }));
+  pickMenu("More actions", "Archive thread");
+  await screen.findByRole("button", { name: "Restore" });
+  pickMenu("More actions", /Worktree cleanup/);
   await screen.findByText("Worktree: /tmp/example/tree");
   fireEvent.click(screen.getByRole("button", { name: "Remove worktree" }));
   expect(screen.getByText("Remove the clean worktree at /tmp/example/tree?")).toBeTruthy();
@@ -601,8 +615,8 @@ test("pending archive blocks sending and survives a late thread load", async () 
   ipc.archiveThread.mockImplementation(() => new Promise((resolve) => { finishArchive = resolve; }));
   const store = createAppStore(ipc);
   render(<App store={store} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thread one" }));
-  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Thread one/ }));
+  pickMenu("More actions", "Archive thread");
   expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(true);
   await act(async () => { await store.getState().send("must not appear"); });
   expect(ipc.sendMessage).not.toHaveBeenCalled();
@@ -617,14 +631,15 @@ test("hand-off Start sends the edited draft to the chosen agent and the header f
   const { ipc } = fakeIpc();
   ipc.listAgents.mockResolvedValue([CLAUDE, QWEN]);
   await openThread(ipc);
-  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Hand off" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Hand off" }));
+  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+  await vi.waitFor(() => expect(screen.getByRole("menuitem", { name: "Hand off…" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Hand off…" }));
   const box = (await screen.findByLabelText("Hand-off message")) as HTMLTextAreaElement;
   await vi.waitFor(() => expect(box.value).toBe("Draft for qwen-code"));
   fireEvent.change(box, { target: { value: "Edited preamble" } });
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start with Qwen Code" }));
   await vi.waitFor(() => expect(ipc.startHandoff).toHaveBeenCalledWith("th", "qwen-code", "Edited preamble"));
-  expect(await screen.findByText(/qwen-code ·/)).toBeDefined();
+  expect(await screen.findByText(/Qwen Code ·/)).toBeDefined();
   expect(screen.queryByLabelText("Hand-off message")).toBeNull();
 });
 
@@ -633,8 +648,9 @@ test("hand-off Cancel closes the panel without starting anything", async () => {
   const { ipc } = fakeIpc();
   ipc.listAgents.mockResolvedValue([CLAUDE, QWEN]);
   await openThread(ipc);
-  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Hand off" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Hand off" }));
+  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+  await vi.waitFor(() => expect(screen.getByRole("menuitem", { name: "Hand off…" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Hand off…" }));
   await screen.findByLabelText("Hand-off message");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByLabelText("Hand-off message")).toBeNull();
@@ -650,10 +666,10 @@ test("usage panel lists the backend rows and refreshes on every open", async () 
   ]);
   render(<App store={createAppStore(ipc, { raf: frames().raf })} />);
   fireEvent.click(await screen.findByRole("button", { name: "Usage" }));
-  const row = (await screen.findByText("opus")).closest("tr")!;
-  expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual(["claude-code", "opus", "3", "1200", "340", "50", "7"]);
+  const row = (await screen.findByText(/Claude Code · opus/)).closest("tr")!;
+  expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Claude Code · opus", "3", "1.2k", "340", "50", "7"]);
   expect(screen.getByText("Computed from this Mac's Hearth data. Never sent anywhere.")).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "Close usage" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Usage" }));
   await vi.waitFor(() => expect(ipc.usageSummary).toHaveBeenCalledTimes(2));
 });
@@ -664,7 +680,7 @@ test("commit review submits only on explicit action with the exact review", asyn
   const review = { branch: "feature", head: "123", files: [{ status: "M", path: [97, 46, 116, 115] }], stagedIdentity: [0, 255] };
   ipc.stagedReview.mockResolvedValue(review);
   await openThread(ipc);
-  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("Branch: feature");
   expect(ipc.commitStaged).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "my change" } });
@@ -679,7 +695,7 @@ test("commit shows the hook warning when a Git hook changed the commit", async (
   ipc.stagedReview.mockResolvedValue({ branch: "feature", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] });
   ipc.commitStaged.mockResolvedValue({ branch: "feature", id: "def", hooksChanged: true });
   await openThread(ipc);
-  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("Branch: feature");
   fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "msg" } });
   fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
@@ -692,7 +708,7 @@ test("failed commit preserves message and permits refresh", async () => {
   ipc.stagedReview.mockResolvedValue({ branch: "feature", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] });
   ipc.commitStaged.mockRejectedValueOnce(new Error("Stale review"));
   await openThread(ipc);
-  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("Branch: feature");
   fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "keep me" } });
   fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
@@ -711,10 +727,10 @@ test("switching threads clears the review and empty stage cannot be committed", 
   ipc.stagedReview.mockResolvedValueOnce({ branch: "first", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] })
     .mockResolvedValueOnce({ branch: "second", head: null, files: [], stagedIdentity: [] });
   await openThread(ipc);
-  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("Branch: first");
-  fireEvent.click(screen.getByRole("button", { name: "Thread two" }));
-  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Thread two/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("No staged files.");
   expect((screen.getByRole("button", { name: "Commit staged files" }) as HTMLButtonElement).disabled).toBe(true);
   expect(ipc.commitStaged).not.toHaveBeenCalled();

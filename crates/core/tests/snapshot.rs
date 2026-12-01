@@ -305,3 +305,47 @@ fn recovery_preserves_leased_reviews_and_durable_snapshots() {
     );
     assert_eq!(fs::read_dir(&data).unwrap().count(), 4);
 }
+
+// Fails if the diff stat does not count a tracked edit, a new untracked file and a deletion against the saved base.
+#[test]
+fn live_review_stat_counts_edit_new_file_and_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let project = base.join("project");
+    let data = base.join("data");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&data).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    fs::write(project.join("tracked"), "one\ntwo\nthree\n").unwrap();
+    fs::write(project.join("gone"), "a\nb\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    fs::write(project.join("tracked"), "one\nTWO\nthree\nfour\n").unwrap();
+    fs::write(project.join("new"), "x\ny\nz\n").unwrap();
+    fs::remove_file(project.join("gone")).unwrap();
+    let guard = FsGuard::new([project.clone(), data.clone()], base);
+    let gitdir = project.join(".git");
+    let review =
+        snapshot::LiveReview::open(&guard, &data, &project, &gitdir, &gitdir, commit.trim())
+            .unwrap();
+    let stat = review.stat().unwrap();
+    // tracked: +2 -1, new: +3, gone: -2
+    assert_eq!((stat.files, stat.added, stat.deleted), (3, 5, 3));
+}

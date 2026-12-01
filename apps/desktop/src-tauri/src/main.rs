@@ -3,8 +3,8 @@ use hearth_engine::agents::Registration;
 use hearth_engine::agents::claude::ClaudeAdapter;
 use hearth_engine::agents::qwen::{QwenAdapter, QwenLauncher};
 use hearth_engine::{
-    DiffFile, Engine, EngineConfig, EventSink, FileDiff, HandoffDraft, InstalledAgent, Project,
-    PullRequest, ReviewTurn, ShipConfig, ThreadEventPayload, ThreadModels, ThreadSnapshot,
+    DiffFile, DiffStat, Engine, EngineConfig, EventSink, FileDiff, HandoffDraft, InstalledAgent,
+    Project, PullRequest, ReviewTurn, ShipConfig, ThreadEventPayload, ThreadModels, ThreadSnapshot,
     ThreadSummary, UsageRow, WorktreeReview,
 };
 use hearth_protocol::{
@@ -125,6 +125,14 @@ async fn turn_diff_file(
 #[tauri::command]
 fn start_worktree_review(engine: State<'_, Engine>, thread_id: ThreadId) -> String {
     engine.start_worktree_review(&thread_id)
+}
+
+#[tauri::command]
+async fn worktree_diff_stat(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<Option<DiffStat>, String> {
+    engine.worktree_diff_stat(&thread_id).await.map_err(show)
 }
 
 #[tauri::command]
@@ -486,6 +494,7 @@ fn main() {
             load_thread,
             review_turns,
             start_worktree_review,
+            worktree_diff_stat,
             worktree_diff_files,
             worktree_diff_file,
             release_worktree_review,

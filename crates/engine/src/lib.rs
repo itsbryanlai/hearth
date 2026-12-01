@@ -14,4 +14,6 @@ pub use api::{
 };
 pub use engine::{Engine, EngineConfig, ShipConfig};
 
-pub use hearth_core::snapshot::{DiffFile, DiffHunk, DiffRow, DiffRowKind, FileDiff, SplitRow};
+pub use hearth_core::snapshot::{
+    DiffFile, DiffHunk, DiffRow, DiffRowKind, DiffStat, FileDiff, SplitRow,
+};

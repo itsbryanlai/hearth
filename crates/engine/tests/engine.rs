@@ -884,6 +884,31 @@ fn init_git(w: &World) {
     );
 }
 
+// Fails if a thread without a worktree returns a stat, or a worktree thread does not count its edits.
+#[tokio::test]
+async fn worktree_diff_stat_is_none_without_a_worktree_and_counts_edits_with_one() {
+    let w = world();
+    init_git(&w);
+    let (app, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let project = app.add_project(w.project.to_str().unwrap()).unwrap();
+    let direct = app
+        .create_thread(&project.id, AgentId::QwenCode)
+        .await
+        .unwrap();
+    assert!(app.worktree_diff_stat(&direct.id).await.unwrap().is_none());
+    let thread = app
+        .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
+        .await
+        .unwrap();
+    let saved = hearth_core::store::Store::open(&w.db)
+        .unwrap()
+        .get_thread(&thread.id)
+        .unwrap();
+    std::fs::write(Path::new(&saved.cwd).join("new"), "a\nb\n").unwrap();
+    let stat = app.worktree_diff_stat(&thread.id).await.unwrap().unwrap();
+    assert_eq!((stat.files, stat.added, stat.deleted), (1, 2, 0));
+}
+
 // Fails if the whole-worktree review misses untracked files, changes Git metadata,
 // or reads later checkout contents instead of the captured tree.
 #[tokio::test]
