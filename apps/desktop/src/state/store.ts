@@ -2,6 +2,8 @@ import type { AgentId, ApprovalDecision } from "@hearth/protocol";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   CommitResult,
+  DeleteBranchOutcome,
+  RemoveWorktreeOutcome,
   DiffStat,
   PrDraft,
   ShipDraft,
@@ -71,8 +73,8 @@ export type AppState = {
   selectThread(threadId: string): Promise<void>;
   setArchived(threadId: string, archived: boolean): Promise<void>;
   cleanupPath(threadId: string): Promise<string | null>;
-  removeThreadWorktree(threadId: string): Promise<void>;
-  deleteThreadBranch(threadId: string): Promise<void>;
+  removeThreadWorktree(threadId: string, discard: boolean): Promise<RemoveWorktreeOutcome>;
+  deleteThreadBranch(threadId: string, discard: boolean): Promise<DeleteBranchOutcome>;
   stagedReview(threadId: string): Promise<StagedReview>;
   commitStaged(threadId: string, review: StagedReview, message: string): Promise<CommitResult>;
   pendingPushReview(threadId: string): Promise<PushReview | null>;
@@ -317,8 +319,8 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       draftHandoff: (threadId, target) => ipc.draftHandoff(threadId, target),
       worktreeInfo: (projectId) => ipc.worktreeInfo(projectId),
       cleanupPath: (threadId) => ipc.cleanupPath(threadId),
-      removeThreadWorktree: (threadId) => ipc.removeThreadWorktree(threadId),
-      deleteThreadBranch: (threadId) => ipc.deleteThreadBranch(threadId),
+      removeThreadWorktree: (threadId, discard) => ipc.removeThreadWorktree(threadId, discard),
+      deleteThreadBranch: (threadId, discard) => ipc.deleteThreadBranch(threadId, discard),
       stagedReview: (threadId) => ipc.stagedReview(threadId),
       async commitStaged(threadId, review, message) {
         if (pendingCommits.has(threadId)) throw new Error("A commit is already in progress for this thread.");

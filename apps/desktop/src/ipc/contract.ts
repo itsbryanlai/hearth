@@ -113,6 +113,14 @@ export interface DataSummary {
   worktrees: string[];
 }
 
+export type RemoveWorktreeOutcome =
+  | { kind: "done" }
+  | { kind: "needsConfirm"; files: string[]; more: number; hidden: number };
+
+export type DeleteBranchOutcome =
+  | { kind: "done"; tip: string }
+  | { kind: "needsConfirm"; unmergedCommits: number; tip: string };
+
 export interface Ipc {
   listAgents(): Promise<InstalledAgent[]>;
   /** Tokens and turns per agent and model, computed from the local database. */
@@ -142,8 +150,10 @@ export interface Ipc {
   archiveThread(threadId: ThreadId): Promise<ThreadSummary>;
   restoreThread(threadId: ThreadId): Promise<ThreadSummary>;
   cleanupPath(threadId: ThreadId): Promise<string | null>;
-  removeThreadWorktree(threadId: ThreadId): Promise<void>;
-  deleteThreadBranch(threadId: ThreadId): Promise<void>;
+  /** Without `discard`, a worktree with uncommitted or ignored files is not removed and `needsConfirm` lists them. */
+  removeThreadWorktree(threadId: ThreadId, discard: boolean): Promise<RemoveWorktreeOutcome>;
+  /** Without `discard`, a branch with unmerged commits is not deleted and `needsConfirm` counts them. */
+  deleteThreadBranch(threadId: ThreadId, discard: boolean): Promise<DeleteBranchOutcome>;
   stagedReview(threadId: ThreadId): Promise<StagedReview>;
   commitStaged(threadId: ThreadId, review: StagedReview, message: string): Promise<CommitResult>;
   /** The hook-changed commit that must be looked at before pushing, if any. */
