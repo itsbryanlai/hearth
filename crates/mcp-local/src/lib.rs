@@ -5,8 +5,8 @@
 //! the engine answers with one line, `{"ok": true, "result": ...}` or
 //! `{"ok": false, "error": "..."}`.
 //!
-//! The token is a one-time random value the engine hands to this process as an
-//! argument for one agent session. It is ephemeral, never stored or logged,
+//! The token is a one-time random value the engine hands to this process in the
+//! `HEARTH_MCP_TOKEN` environment variable (never argv) for one agent session. It is ephemeral, never stored or logged,
 //! and is not an install, device or account identifier.
 
 use serde_json::{Value, json};
@@ -17,6 +17,16 @@ use tokio::net::UnixStream;
 const FALLBACK_PROTOCOL: &str = "2025-06-18";
 const SUPPORTED_PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_LINE: usize = 1 << 20;
+
+/// Reads the session token from `HEARTH_MCP_TOKEN` and removes the variable, so
+/// processes this one starts never inherit it. Call once, before any thread starts.
+pub fn take_token() -> Option<String> {
+    const NAME: &str = "HEARTH_MCP_TOKEN";
+    let token = std::env::var(NAME).ok().filter(|t| !t.is_empty());
+    // SAFETY: called at the start of `main`, before this process starts a thread.
+    unsafe { std::env::remove_var(NAME) };
+    token
+}
 
 /// Serves MCP on this process's stdin and stdout until stdin closes.
 pub fn run_stdio(socket: &Path, token: &str) -> std::io::Result<()> {

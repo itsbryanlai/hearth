@@ -572,7 +572,7 @@ impl Engine {
     }
 
     /// Offers agents the local MCP helper (`program` with `base_args`, then
-    /// `--socket` and `--token`) for each live session. Off until set.
+    /// `--socket`; the token travels as `HEARTH_MCP_TOKEN`) for each live session. Off until set.
     pub fn set_mcp_helper(&self, program: PathBuf, base_args: Vec<String>) {
         *lock(&self.inner.mcp_helper) = Some((program, base_args));
     }

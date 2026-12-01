@@ -231,6 +231,7 @@ impl AgentAdapter for QwenAdapter {
                 name: server.name.clone(),
                 command: server.command.clone(),
                 args: server.args.clone(),
+                env: server.env.clone(),
             });
             let config =
                 tokio::task::spawn_blocking(move || launcher.spawn_config(&spawn_cwd, &names))

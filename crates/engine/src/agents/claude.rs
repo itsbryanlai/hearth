@@ -99,6 +99,8 @@ impl ClaudeAdapter {
                 name: server.name.clone(),
                 command: server.command.clone(),
                 args: server.args.clone(),
+                env: server.env.clone(),
+                config_path: server.config_path.clone(),
             }),
         })
     }

@@ -473,7 +473,7 @@ fn start_engine(app: &tauri::App) -> Result<Engine, Box<dyn std::error::Error>> 
     Ok(engine)
 }
 
-/// `hearth-desktop --hearth-mcp --socket <path> --token <t>`: the stdio MCP
+/// `hearth-desktop --hearth-mcp --socket <path>`, with the token in `HEARTH_MCP_TOKEN`: the stdio MCP
 /// helper an agent launches. It never opens a window.
 fn run_mcp_helper(args: &[String]) -> ! {
     let value = |flag: &str| {
@@ -481,8 +481,8 @@ fn run_mcp_helper(args: &[String]) -> ! {
             .find(|pair| pair[0] == flag)
             .map(|pair| pair[1].clone())
     };
-    let (Some(socket), Some(token)) = (value("--socket"), value("--token")) else {
-        eprintln!("usage: hearth-desktop --hearth-mcp --socket <path> --token <token>");
+    let (Some(socket), Some(token)) = (value("--socket"), hearth_mcp_local::take_token()) else {
+        eprintln!("usage: hearth-desktop --hearth-mcp --socket <path> (token in HEARTH_MCP_TOKEN)");
         std::process::exit(2);
     };
     let code = match hearth_mcp_local::run_stdio(std::path::Path::new(&socket), &token) {

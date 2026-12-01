@@ -16,7 +16,8 @@ struct Helper {
 impl Helper {
     fn start(socket: &Path, token: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hearth-mcp"))
-            .args(["--socket", &socket.to_string_lossy(), "--token", token])
+            .args(["--socket", &socket.to_string_lossy()])
+            .env("HEARTH_MCP_TOKEN", token)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -116,4 +117,23 @@ async fn a_missing_socket_is_a_tool_error_and_the_helper_keeps_serving() {
         .call(json!({"jsonrpc":"2.0","id":2,"method":"ping"}))
         .await;
     assert_eq!(ping["result"], json!({}));
+}
+
+#[tokio::test]
+async fn refuses_to_start_without_a_token_in_its_environment() {
+    // Fails if the helper serves without HEARTH_MCP_TOKEN, or still accepts --token on argv.
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("none.sock");
+    let socket = socket.to_string_lossy();
+    for extra in [vec![], vec!["--token", "from-argv"]] {
+        let status = Command::new(env!("CARGO_BIN_EXE_hearth-mcp"))
+            .args(["--socket", &socket])
+            .args(extra)
+            .env_remove("HEARTH_MCP_TOKEN")
+            .stdin(Stdio::null())
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(2));
+    }
 }

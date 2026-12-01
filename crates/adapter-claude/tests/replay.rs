@@ -197,21 +197,40 @@ async fn resumes_the_requested_native_session_and_reports_its_identity() {
 
 #[tokio::test]
 async fn hands_the_agent_the_local_mcp_server_in_its_launch_arguments() {
-    // fails if the helper command never reaches `--mcp-config` (the stub asserts on it).
-    let root = TempDir::new().unwrap();
-    let mut config = config(&root, "simple", "verbatim");
-    config.mcp = Some(McpServer {
-        name: "hearth_1a2b3c4d".into(),
-        command: "/app/hearth-desktop".into(),
-        args: vec!["--hearth-mcp".into(), "--token".into(), "t".into()],
-    });
-    config.env.push((
-        "REPLAY_MCP".into(),
-        r#"{"mcpServers":{"hearth_1a2b3c4d":{"type":"stdio","command":"/app/hearth-desktop","args":["--hearth-mcp","--token","t"]}}}"#.into(),
-    ));
-    let client = ClaudeProcess::spawn(&config).await.unwrap();
-    let items = collect(&mut client.prompt("Replay").await.unwrap()).await;
-    assert!(text(&items).contains("Hello there friend"));
+    // fails if the helper command never reaches `--mcp-config` (the stub asserts on it),
+    // if the helper's env is dropped, or if env (a secret) is put in a world-readable file
+    // or inline on the command line instead of a 0600 file.
+    use std::os::unix::fs::PermissionsExt;
+    for with_env in [false, true] {
+        let root = TempDir::new().unwrap();
+        let mut config = config(&root, "simple", "verbatim");
+        let path = root.path().join("hearth.mcp.json");
+        config.mcp = Some(McpServer {
+            name: "hearth_1a2b3c4d".into(),
+            command: "/app/hearth-desktop".into(),
+            args: vec!["--hearth-mcp".into()],
+            env: if with_env {
+                vec![("HEARTH_MCP_TOKEN".into(), "t".into())]
+            } else {
+                vec![]
+            },
+            config_path: path.clone(),
+        });
+        let expected = if with_env {
+            r#"{"mcpServers":{"hearth_1a2b3c4d":{"type":"stdio","command":"/app/hearth-desktop","args":["--hearth-mcp"],"env":{"HEARTH_MCP_TOKEN":"t"}}}}"#
+        } else {
+            r#"{"mcpServers":{"hearth_1a2b3c4d":{"type":"stdio","command":"/app/hearth-desktop","args":["--hearth-mcp"]}}}"#
+        };
+        config.env.push(("REPLAY_MCP".into(), expected.into()));
+        let client = ClaudeProcess::spawn(&config).await.unwrap();
+        let items = collect(&mut client.prompt("Replay").await.unwrap()).await;
+        assert!(text(&items).contains("Hello there friend"));
+        assert_eq!(path.exists(), with_env);
+        if with_env {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
 }
 
 #[tokio::test]
