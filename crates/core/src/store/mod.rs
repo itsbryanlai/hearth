@@ -291,8 +291,35 @@ impl Store {
                 ],
             )?;
         }
+        let mut checkouts: Vec<String> = threads_paths(
+            &tx,
+            "SELECT worktree_path FROM threads WHERE project_id = ?1 AND worktree_path IS NOT NULL",
+            &id.0,
+        )?;
+        checkouts.extend(threads_paths(
+            &tx,
+            "SELECT path FROM projects WHERE id = ?1",
+            &id.0,
+        )?);
         tx.execute("DELETE FROM threads WHERE project_id = ?1", [&id.0])?;
         tx.execute("DELETE FROM projects WHERE id = ?1", [&id.0])?;
+        // Push-review markers are keyed by checkout; keep one another project still uses.
+        let mut kept: Vec<String> = threads_paths(
+            &tx,
+            "SELECT worktree_path FROM threads WHERE worktree_path IS NOT NULL AND ?1 IS NOT NULL",
+            &id.0,
+        )?;
+        kept.extend(threads_paths(
+            &tx,
+            "SELECT path FROM projects WHERE ?1 IS NOT NULL",
+            &id.0,
+        )?);
+        for path in checkouts.iter().filter(|p| !kept.contains(p)) {
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [format!("push-review:{path}")],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -960,6 +987,12 @@ pub struct DiagnosticFacts {
     pub failures: Vec<FailureRow>,
 }
 
+fn threads_paths(conn: &Connection, sql: &str, param: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([param], |r| r.get(0))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
 fn model_key(thread: &ThreadId) -> String {
     format!("thread.{}.selectedModel", thread.0)
 }
@@ -1103,6 +1136,113 @@ mod tests {
 
     // Fails if usage is attributed to the wrong agent or model, a turn without usage
     // is dropped from the turn count, a replaced usage is summed twice, or a user turn counts.
+    // Fails if remove_project skips a child table or a per-thread/per-checkout
+    // setting, or deletes rows (or a shared checkout's marker) of another project.
+    #[test]
+    fn remove_project_leaves_no_rows_and_spares_other_projects() {
+        let mut f = fixture();
+        let wt = "/tmp/wt";
+        let other = f
+            .store
+            .add_project(Path::new("/tmp/other"), "other")
+            .unwrap();
+        let other_thread = f
+            .store
+            .create_thread_with_session(
+                &other.id,
+                NewThread {
+                    title: "o",
+                    cwd: wt,
+                    worktree_path: Some(wt),
+                    ..Default::default()
+                },
+                &AgentId::QwenCode,
+            )
+            .unwrap();
+        let mine = f
+            .store
+            .create_thread_with_session(
+                &f.thread.project_id,
+                NewThread {
+                    title: "m",
+                    cwd: wt,
+                    worktree_path: Some(wt),
+                    ..Default::default()
+                },
+                &AgentId::QwenCode,
+            )
+            .unwrap();
+        let session = f
+            .store
+            .latest_agent_session(&other_thread.id)
+            .unwrap()
+            .unwrap();
+        let other_turn = f
+            .store
+            .start_turn(&other_thread.id, &session.id, TurnRole::User, None)
+            .unwrap();
+        let sql = [
+            format!(
+                "INSERT INTO events (id, turn_id, seq, kind, payload_json) VALUES ('e1', '{}', 1, 'k', '{{}}')",
+                f.turn.id.0
+            ),
+            format!(
+                "INSERT INTO approvals (id, turn_id, request_json, decision, decided_at) VALUES ('a1', '{}', '{{}}', 'allow', 0)",
+                f.turn.id.0
+            ),
+            format!(
+                "INSERT INTO usage (turn_id, input_tokens, output_tokens) VALUES ('{}', 1, 1)",
+                f.turn.id.0
+            ),
+            format!(
+                "INSERT INTO events (id, turn_id, seq, kind, payload_json) VALUES ('e2', '{}', 1, 'k', '{{}}')",
+                other_turn.id.0
+            ),
+        ];
+        for q in &sql {
+            f.store.conn.execute(q, []).unwrap();
+        }
+        let keys = [
+            model_key(&f.thread.id),
+            format!("worktree-removal:{}", f.thread.id.0),
+            "push-review:/tmp/proj".to_owned(),
+            format!("push-review:{wt}"),
+            model_key(&other_thread.id),
+        ];
+        for k in &keys {
+            f.store.set_setting(k, &serde_json::json!("x")).unwrap();
+        }
+        f.store.remove_project(&f.thread.project_id).unwrap();
+        let count = |table: &str| -> i64 {
+            f.store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count("projects"), 1);
+        assert_eq!(count("threads"), 1);
+        assert_eq!(count("agent_sessions"), 1);
+        assert_eq!(count("turns"), 1);
+        assert_eq!(count("events"), 1);
+        assert_eq!(count("approvals"), 0);
+        assert_eq!(count("usage"), 0);
+        let left: Vec<String> = {
+            let mut stmt = f
+                .store
+                .conn
+                .prepare("SELECT key FROM settings ORDER BY key")
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|k| k.unwrap())
+                .collect()
+        };
+        let mut want = vec![format!("push-review:{wt}"), model_key(&other_thread.id)];
+        want.sort();
+        assert_eq!(left, want);
+        let _ = mine;
+    }
+
     // Fails if a hand-off sub-thread loses its parent link between save and load.
     #[test]
     fn parent_thread_id_round_trips() {

@@ -476,35 +476,36 @@ impl Engine {
     /// project folder, worktrees and branches stay on disk. Refused, with
     /// nothing changed, while a thread of the project has a running turn.
     pub async fn remove_project(&self, id: &ProjectId) -> Result<(), EngineError> {
-        let (project, threads) = {
-            let store = lock(&self.inner.store);
+        // The store stays locked from listing to deleting (store before work, as
+        // elsewhere), so no thread can be created in between.
+        let ids: Vec<ThreadId>;
+        let mut held = Vec::new();
+        let (project, threads, remaining) = {
+            let mut store = lock(&self.inner.store);
             let project = store
                 .list_projects()?
                 .into_iter()
                 .find(|p| p.id == *id)
                 .ok_or("unknown project")?;
-            (project, store.list_threads(id)?)
-        };
-        // Hold every thread so no turn or model change starts mid-removal.
-        let mut held = Vec::new();
-        {
-            let mut work = lock(&self.inner.work);
-            if threads
-                .iter()
-                .any(|t| matches!(work.get(&t.id), Some(ThreadWork::Turn(_))))
+            let threads = store.list_threads(id)?;
             {
-                return Err("Stop the running thread first.".into());
+                // Hold every thread so no turn or model change starts mid-removal.
+                let mut work = lock(&self.inner.work);
+                if threads
+                    .iter()
+                    .any(|t| matches!(work.get(&t.id), Some(ThreadWork::Turn(_))))
+                {
+                    return Err("Stop the running thread first.".into());
+                }
+                if threads.iter().any(|t| work.contains_key(&t.id)) {
+                    return Err("Wait for the current turn or model operation to finish.".into());
+                }
+                ids = threads.iter().map(|t| t.id.clone()).collect();
+                for id in &ids {
+                    work.insert(id.clone(), ThreadWork::Models);
+                    held.push(ModelWork(&self.inner, id));
+                }
             }
-            if threads.iter().any(|t| work.contains_key(&t.id)) {
-                return Err("Wait for the current turn or model operation to finish.".into());
-            }
-            for thread in &threads {
-                work.insert(thread.id.clone(), ThreadWork::Models);
-                held.push(ModelWork(&self.inner, &thread.id));
-            }
-        }
-        let remaining = {
-            let mut store = lock(&self.inner.store);
             store.remove_project(id)?;
             let mut keep = Vec::new();
             for other in store.list_projects()? {
@@ -513,7 +514,7 @@ impl Engine {
                     keep.extend(thread.worktree_path);
                 }
             }
-            keep
+            (project, threads, keep)
         };
         {
             let mut sessions = self.inner.sessions.lock().await;
@@ -529,11 +530,7 @@ impl Engine {
             }
         }
         // Only shrink the guard: a folder another project or thread still uses stays.
-        let canon = |path: &str| {
-            Path::new(path)
-                .canonicalize()
-                .unwrap_or_else(|_| PathBuf::from(path))
-        };
+        let canon = |path: &str| hearth_core::fsguard::canonical_lenient(Path::new(path));
         let still_used: Vec<PathBuf> = remaining.iter().map(|p| canon(p)).collect();
         let mut guard = lock(&self.inner.guard);
         for path in std::iter::once(&project.path)

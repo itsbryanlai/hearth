@@ -83,6 +83,26 @@ pub struct FsGuard {
     homes: Vec<PathBuf>,
 }
 
+/// Canonical path; when it does not exist, the nearest existing ancestor is
+/// canonicalized and the remaining components are rejoined.
+pub fn canonical_lenient(path: &Path) -> PathBuf {
+    if let Ok(c) = path.canonicalize() {
+        return c;
+    }
+    let mut rest = Vec::new();
+    let mut base = path;
+    while let Some(parent) = base.parent() {
+        if let Some(name) = base.file_name() {
+            rest.push(name.to_owned());
+        }
+        if let Ok(c) = parent.canonicalize() {
+            return rest.iter().rev().fold(c, |acc, n| acc.join(n));
+        }
+        base = parent;
+    }
+    path.to_path_buf()
+}
+
 impl FsGuard {
     /// `roots`: project dirs, worktrees, the data dir. Roots that do not exist
     /// yet are kept as given. `home` is the user's home directory.
@@ -102,16 +122,16 @@ impl FsGuard {
 
     /// Allows one more root (a project the user added).
     pub fn add_root(&mut self, root: &Path) {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let root = canonical_lenient(root);
         if !self.roots.contains(&root) {
             self.roots.push(root);
         }
     }
 
     /// Drops a root. Roots are stored canonical, so the path is resolved the
-    /// same way (as given when it no longer exists).
+    /// same way, even when the directory no longer exists.
     pub fn remove_root(&mut self, root: &Path) {
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canonical = canonical_lenient(root);
         self.roots
             .retain(|existing| existing != root && *existing != canonical);
     }
@@ -543,6 +563,26 @@ mod tests {
         assert!(e.guard.try_check(&e.project.join("ok.txt")).is_ok());
         e.guard.remove_root(&alias);
         assert!(e.guard.try_check(&e.project.join("ok.txt")).is_err());
+    }
+
+    // Fails if the fallback for a deleted directory compares the literal path
+    // instead of resolving the symlinked prefix the stored root went through.
+    #[test]
+    fn remove_root_of_a_deleted_directory_through_a_symlinked_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (real, alias) = (base.join("real"), base.join("alias"));
+        fs::create_dir_all(real.join("wt")).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let mut guard = FsGuard::new([], base.join("home"));
+        guard.add_root(&alias.join("wt"));
+        fs::write(real.join("wt/f"), "x").unwrap();
+        assert!(guard.try_check(&real.join("wt/f")).is_ok());
+        fs::remove_dir_all(real.join("wt")).unwrap();
+        guard.remove_root(&alias.join("wt"));
+        fs::create_dir_all(real.join("wt")).unwrap();
+        fs::write(real.join("wt/f"), "x").unwrap();
+        assert!(guard.try_check(&real.join("wt/f")).is_err());
     }
 
     // Fails if allowed files are refused, files outside the roots or `..`
