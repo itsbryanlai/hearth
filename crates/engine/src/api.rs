@@ -77,6 +77,14 @@ pub struct ReviewTurn {
     pub available: bool,
 }
 
+/// A subject line and body an agent drafted for a commit or a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShipDraft {
+    pub title: String,
+    pub body: String,
+}
+
 /// An editable hand-off preamble for switching a thread to another agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

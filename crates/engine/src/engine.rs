@@ -30,6 +30,7 @@ const NEW_THREAD_TITLE: &str = "New thread";
 
 #[cfg(unix)]
 mod bridge;
+mod ship_draft;
 
 type OpenUrl = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
@@ -86,6 +87,8 @@ struct Inner {
     agents: Vec<Registration>,
     sessions: tokio::sync::Mutex<HashMap<ThreadId, Arc<Live>>>,
     work: Mutex<HashMap<ThreadId, ThreadWork>>,
+    /// Ship-text drafts in flight, one per thread; notified to stop one.
+    drafts: Mutex<HashMap<ThreadId, Arc<tokio::sync::Notify>>>,
     /// Next `seq` to hand out, per thread.
     seqs: Mutex<HashMap<ThreadId, u64>>,
     cancel_grace_ms: AtomicU64,
@@ -348,6 +351,7 @@ impl Engine {
                 agents: config.agents,
                 sessions: Default::default(),
                 work: Default::default(),
+                drafts: Default::default(),
                 seqs: Default::default(),
                 cancel_grace_ms: AtomicU64::new(CANCEL_GRACE.as_millis() as u64),
                 #[cfg(unix)]
