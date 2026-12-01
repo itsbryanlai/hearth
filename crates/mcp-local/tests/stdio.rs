@@ -137,3 +137,38 @@ async fn refuses_to_start_without_a_token_in_its_environment() {
         assert_eq!(status.code(), Some(2));
     }
 }
+
+// Fails if answering tools/list does not tell the engine, or tells it more than once.
+#[tokio::test]
+async fn announces_ready_once_after_the_first_tools_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("e.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let engine = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            seen.push(serde_json::from_str::<Value>(&line).unwrap());
+            write.write_all(b"{\"ok\":true}\n").await.unwrap();
+            if seen.len() == 2 {
+                break;
+            }
+        }
+        seen
+    });
+    let mut helper = Helper::start(&socket, "secret-token");
+    for id in 1..=2 {
+        helper
+            .call(json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}))
+            .await;
+    }
+    // A tool call is the second thing the engine hears: no second ready line before it.
+    helper
+        .call(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"thread_info"}}))
+        .await;
+    let seen = engine.await.unwrap();
+    assert_eq!(seen[0], json!({"token":"secret-token","ready":true}));
+    assert_eq!(seen[1]["tool"], "thread_info", "{seen:?}");
+}

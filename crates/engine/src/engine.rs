@@ -99,6 +99,10 @@ struct Inner {
     /// Next `seq` to hand out, per thread.
     seqs: Mutex<HashMap<ThreadId, u64>>,
     cancel_grace_ms: AtomicU64,
+    /// How long a session's first prompt waits for the helper's ready line.
+    mcp_ready_wait_ms: AtomicU64,
+    /// The extra wait after the ready line.
+    mcp_ready_settle_ms: AtomicU64,
     /// Hand-off approvals the engine itself asks for, keyed by approval id.
     #[cfg(unix)]
     handoffs: Mutex<bridge::Handoffs>,
@@ -366,6 +370,8 @@ impl Engine {
                 drafts: Default::default(),
                 seqs: Default::default(),
                 cancel_grace_ms: AtomicU64::new(CANCEL_GRACE.as_millis() as u64),
+                mcp_ready_wait_ms: AtomicU64::new(bridge::READY_WAIT.as_millis() as u64),
+                mcp_ready_settle_ms: AtomicU64::new(bridge::READY_SETTLE.as_millis() as u64),
                 #[cfg(unix)]
                 handoffs: Default::default(),
             }),
@@ -1720,6 +1726,22 @@ impl Engine {
             .store(grace.as_millis() as u64, Ordering::Relaxed);
     }
 
+    /// Test hook: shortens the wait for the helper's ready line.
+    #[doc(hidden)]
+    pub fn set_mcp_ready_wait(&self, wait: Duration) {
+        self.inner
+            .mcp_ready_wait_ms
+            .store(wait.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Test hook: sets the wait after the helper's ready line.
+    #[doc(hidden)]
+    pub fn set_mcp_ready_settle(&self, settle: Duration) {
+        self.inner
+            .mcp_ready_settle_ms
+            .store(settle.as_millis() as u64, Ordering::Relaxed);
+    }
+
     /// Stores the user's turn and starts the agent's; events then stream to
     /// the sink. Returns the thread as it is now: the agent's model is known
     /// once its session has started.
@@ -1811,6 +1833,17 @@ impl Engine {
         #[cfg(unix)]
         if let Some(reason) = lock(&live.bridge_error).take() {
             bridge::report_unavailable(&self.inner, thread_id, &turn.id, &reason);
+        }
+        // Some agents register Hearth's tools only after the helper answered
+        // `tools/list`; the first prompt waits for that (bounded, cancellable).
+        #[cfg(unix)]
+        let ready = lock(&live.bridge).as_ref().map(|b| b.ready());
+        #[cfg(unix)]
+        if let Some(ready) = ready {
+            let wait = Duration::from_millis(self.inner.mcp_ready_wait_ms.load(Ordering::Relaxed));
+            let settle =
+                Duration::from_millis(self.inner.mcp_ready_settle_ms.load(Ordering::Relaxed));
+            ready.wait(&running, wait, settle).await;
         }
         let start = if running.cancel_requested.load(Ordering::Acquire) {
             TurnStart::Cancelled

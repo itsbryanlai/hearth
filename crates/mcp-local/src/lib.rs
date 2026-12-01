@@ -49,6 +49,7 @@ pub async fn serve(
     token: &str,
 ) -> std::io::Result<()> {
     let mut lines = BufReader::new(input).lines();
+    let mut announced = false;
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
@@ -57,9 +58,29 @@ pub async fn serve(
             output.write_all(reply.to_string().as_bytes()).await?;
             output.write_all(b"\n").await?;
             output.flush().await?;
+            let listed = serde_json::from_str::<Value>(&line)
+                .is_ok_and(|m| m.get("method").and_then(Value::as_str) == Some("tools/list"));
+            if listed && !announced {
+                announced = true;
+                // Fire and forget: the reply above is already out.
+                let (socket, token) = (socket.to_owned(), token.to_owned());
+                tokio::spawn(async move { announce_ready(&socket, &token).await });
+            }
         }
     }
     Ok(())
+}
+
+/// Tells the engine the agent has the tool list; failures are ignored.
+async fn announce_ready(socket: &Path, token: &str) {
+    let Ok(mut stream) = UnixStream::connect(socket).await else {
+        return;
+    };
+    let line = format!("{}\n", json!({"token": token, "ready": true}));
+    if stream.write_all(line.as_bytes()).await.is_ok() {
+        // Wait for the engine's one-line answer so the socket is not closed early.
+        let _ = BufReader::new(stream).read_line(&mut String::new()).await;
+    }
 }
 
 fn tools() -> Value {
