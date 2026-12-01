@@ -8,7 +8,9 @@ use hearth_engine::agents::{
     AgentAdapter, AgentFuture, AgentItem, AgentSession, AgentStream, McpServerSpec, OpenSession,
     Registration, StreamItem,
 };
-use hearth_engine::{Engine, EngineConfig, EventSink, ThreadEventPayload};
+use hearth_engine::{
+    DeleteBranchOutcome, Engine, EngineConfig, EventSink, RemoveWorktreeOutcome, ThreadEventPayload,
+};
 use hearth_protocol::{
     AgentEvent, AgentId, ApprovalDecision, ApprovalId, ApprovalRequest, StopReason, ThreadId,
     UserInput,
@@ -1795,7 +1797,7 @@ async fn clean_archive_cleanup_preserves_source_and_history_until_explicit_branc
         .get_thread(&thread.id)
         .unwrap();
     engine.archive_thread(&thread.id).await.unwrap();
-    engine.remove_thread_worktree(&thread.id).unwrap();
+    engine.remove_thread_worktree(&thread.id, false).unwrap();
     assert!(!Path::new(&saved.cwd).exists());
     assert!(w.project.join("tracked").exists());
     assert!(engine.load_thread(&thread.id).unwrap().thread.archived);
@@ -1806,7 +1808,7 @@ async fn clean_archive_cleanup_preserves_source_and_history_until_explicit_branc
         )
         .is_empty()
     );
-    assert!(engine.remove_thread_worktree(&thread.id).is_err());
+    assert!(engine.remove_thread_worktree(&thread.id, false).is_err());
     let other = w.project.parent().unwrap().join("other-checkout");
     git_in(
         &w.project,
@@ -1817,10 +1819,10 @@ async fn clean_archive_cleanup_preserves_source_and_history_until_explicit_branc
             thread.branch.as_deref().unwrap(),
         ],
     );
-    assert!(engine.delete_thread_branch(&thread.id).is_err());
+    assert!(engine.delete_thread_branch(&thread.id, false).is_err());
     assert!(other.join("tracked").exists());
     git_in(&w.project, &["worktree", "remove", other.to_str().unwrap()]);
-    engine.delete_thread_branch(&thread.id).unwrap();
+    engine.delete_thread_branch(&thread.id, false).unwrap();
     assert!(
         git_in(
             &w.project,
@@ -1830,29 +1832,9 @@ async fn clean_archive_cleanup_preserves_source_and_history_until_explicit_branc
     );
 }
 
-// Fails if dirty worktrees or unmerged branches are removed.
+// Fails if a worktree holding uncommitted work is removed without discard, or discard keeps it.
 #[tokio::test]
-async fn cleanup_refuses_dirty_worktrees_and_unmerged_branches() {
-    {
-        let w = world();
-        init_git(&w);
-        let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
-        let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
-        let thread = engine
-            .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
-            .await
-            .unwrap();
-        let saved = hearth_core::store::Store::open(&w.db)
-            .unwrap()
-            .get_thread(&thread.id)
-            .unwrap();
-        let nested = Path::new(&saved.cwd).join("nested");
-        std::fs::create_dir(&nested).unwrap();
-        engine.add_project(nested.to_str().unwrap()).unwrap();
-        engine.archive_thread(&thread.id).await.unwrap();
-        assert!(engine.remove_thread_worktree(&thread.id).is_err());
-        assert!(Path::new(&saved.cwd).join("tracked").exists());
-    }
+async fn cleanup_asks_before_removing_a_dirty_worktree_and_discard_removes_it() {
     let w = world();
     init_git(&w);
     let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
@@ -1867,12 +1849,80 @@ async fn cleanup_refuses_dirty_worktrees_and_unmerged_branches() {
         .unwrap();
     let worktree = Path::new(&saved.cwd);
     std::fs::write(worktree.join("tracked"), "changes").unwrap();
+    std::fs::write(worktree.join("scratch.txt"), "new").unwrap();
     engine.archive_thread(&thread.id).await.unwrap();
-    assert!(engine.remove_thread_worktree(&thread.id).is_err());
+    match engine.remove_thread_worktree(&thread.id, false).unwrap() {
+        RemoveWorktreeOutcome::NeedsConfirm {
+            files,
+            more,
+            hidden,
+        } => {
+            assert!(files.contains(&"tracked".to_owned()), "{files:?}");
+            assert!(files.contains(&"scratch.txt".to_owned()), "{files:?}");
+            assert_eq!((more, hidden), (0, 0));
+        }
+        other => panic!("expected a confirmation, got {other:?}"),
+    }
     assert_eq!(
         std::fs::read_to_string(worktree.join("tracked")).unwrap(),
         "changes"
     );
+    assert_eq!(
+        engine.remove_thread_worktree(&thread.id, true).unwrap(),
+        RemoveWorktreeOutcome::Done
+    );
+    assert!(!worktree.exists());
+    assert!(
+        !git_in(
+            &w.project,
+            &["branch", "--list", thread.branch.as_deref().unwrap()]
+        )
+        .is_empty()
+    );
+}
+
+// Fails if a worktree that is also an open project is removed, even with discard.
+#[tokio::test]
+async fn cleanup_refuses_a_worktree_that_is_an_open_project_even_with_discard() {
+    let w = world();
+    init_git(&w);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let thread = engine
+        .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
+        .await
+        .unwrap();
+    let saved = hearth_core::store::Store::open(&w.db)
+        .unwrap()
+        .get_thread(&thread.id)
+        .unwrap();
+    let nested = Path::new(&saved.cwd).join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    engine.add_project(nested.to_str().unwrap()).unwrap();
+    engine.archive_thread(&thread.id).await.unwrap();
+    assert!(engine.remove_thread_worktree(&thread.id, true).is_err());
+    assert!(Path::new(&saved.cwd).join("tracked").exists());
+}
+
+// Fails if an unmerged branch is deleted without discard, discard drops the tip, or discard
+// deletes a branch another worktree has checked out.
+#[tokio::test]
+async fn cleanup_asks_before_deleting_an_unmerged_branch() {
+    let w = world();
+    init_git(&w);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let thread = engine
+        .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
+        .await
+        .unwrap();
+    let saved = hearth_core::store::Store::open(&w.db)
+        .unwrap()
+        .get_thread(&thread.id)
+        .unwrap();
+    let worktree = Path::new(&saved.cwd);
+    let branch = thread.branch.clone().unwrap();
+    std::fs::write(worktree.join("tracked"), "changes").unwrap();
     git_in(worktree, &["add", "tracked"]);
     git_in(
         worktree,
@@ -1886,20 +1936,38 @@ async fn cleanup_refuses_dirty_worktrees_and_unmerged_branches() {
             "unmerged",
         ],
     );
-    engine.remove_thread_worktree(&thread.id).unwrap();
-    assert!(engine.delete_thread_branch(&thread.id).is_err());
-    assert!(
-        !git_in(
-            &w.project,
-            &["branch", "--list", thread.branch.as_deref().unwrap()]
-        )
-        .is_empty()
+    engine.archive_thread(&thread.id).await.unwrap();
+    assert_eq!(
+        engine.remove_thread_worktree(&thread.id, false).unwrap(),
+        RemoveWorktreeOutcome::Done
     );
+    let tip = git_in(&w.project, &["rev-parse", &branch]);
+    assert_eq!(
+        engine.delete_thread_branch(&thread.id, false).unwrap(),
+        DeleteBranchOutcome::NeedsConfirm {
+            unmerged_commits: 1,
+            tip: tip.clone()
+        }
+    );
+    assert_eq!(git_in(&w.project, &["rev-parse", &branch]), tip);
+    let other = w.project.parent().unwrap().join("other-checkout");
+    git_in(
+        &w.project,
+        &["worktree", "add", other.to_str().unwrap(), &branch],
+    );
+    assert!(engine.delete_thread_branch(&thread.id, true).is_err());
+    assert_eq!(git_in(&w.project, &["rev-parse", &branch]), tip);
+    git_in(&w.project, &["worktree", "remove", other.to_str().unwrap()]);
+    assert_eq!(
+        engine.delete_thread_branch(&thread.id, true).unwrap(),
+        DeleteBranchOutcome::Done { tip }
+    );
+    assert!(git_in(&w.project, &["branch", "--list", &branch]).is_empty());
 }
 
-// Fails if removal deletes a modified skip-worktree or assume-unchanged file.
+// Fails if removal deletes a modified skip-worktree or assume-unchanged file without asking.
 #[tokio::test]
-async fn removal_refuses_files_hidden_from_git_status() {
+async fn removal_reports_files_hidden_from_git_status_and_keeps_them_until_discard() {
     for flag in ["--skip-worktree", "--assume-unchanged"] {
         let w = world();
         init_git(&w);
@@ -1917,10 +1985,23 @@ async fn removal_refuses_files_hidden_from_git_status() {
         git_in(worktree, &["update-index", flag, "tracked"]);
         std::fs::write(worktree.join("tracked"), "hidden changes").unwrap();
         engine.archive_thread(&thread.id).await.unwrap();
-        assert!(engine.remove_thread_worktree(&thread.id).is_err(), "{flag}");
+        assert_eq!(
+            engine.remove_thread_worktree(&thread.id, false).unwrap(),
+            RemoveWorktreeOutcome::NeedsConfirm {
+                files: vec![],
+                more: 0,
+                hidden: 1
+            },
+            "{flag}"
+        );
         assert_eq!(
             std::fs::read_to_string(worktree.join("tracked")).unwrap(),
             "hidden changes",
+            "{flag}"
+        );
+        assert_eq!(
+            engine.remove_thread_worktree(&thread.id, true).unwrap(),
+            RemoveWorktreeOutcome::Done,
             "{flag}"
         );
     }
@@ -1939,7 +2020,7 @@ async fn branch_deletion_restores_a_branch_an_external_checkout_took_meanwhile()
         .unwrap();
     let branch = thread.branch.clone().unwrap();
     engine.archive_thread(&thread.id).await.unwrap();
-    engine.remove_thread_worktree(&thread.id).unwrap();
+    engine.remove_thread_worktree(&thread.id, false).unwrap();
     let tip = git_in(&w.project, &["rev-parse", &branch]);
     let linked = w.project.parent().unwrap().join("linked-checkout");
     git_in(
@@ -1972,12 +2053,12 @@ async fn branch_deletion_restores_a_branch_an_external_checkout_took_meanwhile()
         format!("[core]\n hooksPath = {}\n", hooks.display()),
     )
     .unwrap();
-    assert!(engine.delete_thread_branch(&thread.id).is_err());
+    assert!(engine.delete_thread_branch(&thread.id, false).is_err());
     assert!(done.exists());
     assert_eq!(git_in(&w.project, &["rev-parse", &branch]), tip);
     assert_eq!(git_in(&linked, &["rev-parse", "HEAD"]), tip);
     assert!(git_in(&linked, &["status", "--porcelain"]).is_empty());
-    assert!(engine.delete_thread_branch(&thread.id).is_err());
+    assert!(engine.delete_thread_branch(&thread.id, false).is_err());
     assert_eq!(git_in(&w.project, &["rev-parse", &branch]), tip);
 }
 

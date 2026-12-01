@@ -8,9 +8,10 @@ mod coalesce;
 mod engine;
 
 pub use api::{
-    AgentStatus, DataSummary, EngineError, EventSink, HandoffDraft, InstalledAgent, Project,
-    PullRequest, ReviewTurn, ShipDraft, ThreadEventPayload, ThreadModels, ThreadSnapshot,
-    ThreadSummary, TurnSnapshot, UsageRow, WorktreeInfo, WorktreeReview,
+    AgentStatus, DataSummary, DeleteBranchOutcome, EngineError, EventSink, HandoffDraft,
+    InstalledAgent, Project, PullRequest, RemoveWorktreeOutcome, ReviewTurn, ShipDraft,
+    ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot, UsageRow,
+    WorktreeInfo, WorktreeReview,
 };
 pub use engine::{DiagnosticsConfig, Engine, EngineConfig, ShipConfig};
 
