@@ -20,15 +20,6 @@ function annotate(blocks: Block[]): { group: string; turnIndex: number }[] {
   });
 }
 
-export function NoThreadState() {
-  return (
-    <div className="t-empty">
-      <h2>Pick up where you left off</h2>
-      <p>Select a thread, or start a new one. Each thread keeps its own transcript, branch and worktree.</p>
-    </div>
-  );
-}
-
 export function TranscriptView({ threadId, remembersApprovals }: {
   threadId: string;
   remembersApprovals: boolean;
