@@ -3992,6 +3992,12 @@ fn seeded() -> Seeded {
     std::fs::write(project.join("keep.txt"), "project file").unwrap();
     std::fs::write(worktree.join("keep.txt"), "worktree file").unwrap();
     let mut store = Store::open(&data.join("hearth.db")).unwrap();
+    store
+        .set_setting(
+            &format!("push-review:{}/secretdir", worktree.display()),
+            &serde_json::json!("abc"),
+        )
+        .unwrap();
     let p = store.add_project(&project, "ProjectNameZ").unwrap();
     let thread = store
         .create_thread_with_session(
@@ -4026,8 +4032,9 @@ fn seeded() -> Seeded {
                 }),
                 event(AgentEvent::Error {
                     message: format!(
-                        "failed in {}/src/lib.rs with key abcdef0123456789abcdef0123456789",
-                        project.display()
+                        "SECRET_PHRASE failed in {}/src/lib.rs, notes.md and \"{}/dir with space/f.txt\" key abcdef0123456789abcdef0123456789",
+                        project.display(),
+                        base.display()
                     ),
                 }),
                 event(AgentEvent::TurnEnd {
@@ -4071,6 +4078,10 @@ async fn diagnostics_report_has_counts_and_redacted_failures_only() {
         "SECRET_TITLE",
         "secret-branch",
         "ProjectNameZ",
+        "SECRET_PHRASE",
+        "notes.md",
+        "dir with space",
+        "secretdir",
         "lib.rs",
         "abcdef0123456789",
         s.project.to_str().unwrap(),
@@ -4081,8 +4092,8 @@ async fn diagnostics_report_has_counts_and_redacted_failures_only() {
         "Projects: 1",
         "Threads: 1 active, 0 archived",
         "Turns: 2",
-        "<project 1>",
-        "<redacted>",
+        "push-review x1",
+        "qwen-code error event",
         "qwen-code turn ended: refusal",
     ] {
         assert!(report.contains(shown), "missing {shown}:\n{report}");
@@ -4104,7 +4115,13 @@ async fn diagnostics_save_writes_the_preview_under_exports_and_reveals_it() {
         }),
         now: Arc::new(|| std::time::UNIX_EPOCH + Duration::from_secs(1_796_121_000)),
     });
+    assert_eq!(
+        engine.diagnostics_save().await.unwrap_err().to_string(),
+        "Preview the report first."
+    );
     let preview = engine.diagnostics_preview().await.unwrap();
+    // The store changes after the user looked; the file must still be what they saw.
+    engine.add_project(s.home.to_str().unwrap()).unwrap();
     let saved = PathBuf::from(engine.diagnostics_save().await.unwrap());
     let expected = s
         .data
@@ -4138,4 +4155,24 @@ async fn delete_all_data_removes_only_the_data_folder() {
         std::fs::read_to_string(s.worktree.join("keep.txt")).unwrap(),
         "worktree file"
     );
+}
+
+// Fails if delete stops anything or removes anything when a project folder
+// sits inside the data folder (it would delete the user's work).
+#[tokio::test]
+async fn delete_all_data_refuses_when_a_project_is_inside_the_data_folder() {
+    let s = seeded();
+    let engine = seeded_engine(&s);
+    let inner = s.data.join("my-project");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("work.txt"), "work").unwrap();
+    engine.add_project(inner.to_str().unwrap()).unwrap();
+    let err = engine.delete_all_data().await.unwrap_err();
+    assert!(err.to_string().contains("Nothing was changed"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(inner.join("work.txt")).unwrap(),
+        "work"
+    );
+    assert!(s.data.join("hearth.db").exists());
+    assert_eq!(engine.list_projects().unwrap().len(), 2);
 }

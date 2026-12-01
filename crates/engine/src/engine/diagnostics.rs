@@ -1,6 +1,7 @@
 //! Diagnostics export and "Delete all Hearth data" (spec 6.1, items 5 and 6).
 //!
-//! The report holds versions, counts and redacted failure messages: never a
+//! The report holds versions, agent status, counts, setting families and when
+//! turns failed: never an error message, a
 //! prompt, a reply, tool output, a file or project name, or an environment
 //! value. It is shown before it is saved, and written only to the data folder.
 //! Nothing leaves the machine.
@@ -15,8 +16,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How many recent failures the report lists.
 const FAILURE_LIMIT: usize = 50;
-/// A failure message is cut to this many characters after redaction.
-const MESSAGE_LIMIT: usize = 300;
 /// A run of token-like characters this long is replaced.
 const TOKEN_RUN: usize = 24;
 
@@ -62,15 +61,14 @@ impl Engine {
         Ok(text)
     }
 
-    /// Writes the previewed report (or a fresh one) to `<data>/exports`, mode
+    /// Writes the previewed report to `<data>/exports`, mode
     /// 0600, shows it in Finder and returns its path.
     pub async fn diagnostics_save(&self) -> Result<String, EngineError> {
         let data = self.data_dir()?;
-        let cached = lock(&self.inner.previewed).take();
-        let text = match cached {
-            Some(text) => text,
-            None => self.build_report().await?,
-        };
+        // What the user saw is what is written; nothing is saved unseen.
+        let text = lock(&self.inner.previewed)
+            .take()
+            .ok_or_else(|| EngineError("Preview the report first.".into()))?;
         let config = lock(&self.inner.diagnostics).clone();
         let stamp = utc_stamp((config.now)());
         let path = write_export(&data, &self.inner.home, &stamp, &text)?;
@@ -92,10 +90,30 @@ impl Engine {
         })
     }
 
+    /// Refuses, changing nothing, when the data folder cannot be deleted
+    /// safely: a link, one that holds the home folder, or one that holds a
+    /// project folder or a worktree. Returns the folder.
+    pub fn check_delete_all_data(&self) -> Result<PathBuf, EngineError> {
+        let data = self.data_dir()?;
+        let canonical = check_data_dir(&data, &self.inner.home)?;
+        let (projects, worktrees) = self.checkouts()?;
+        for path in projects.iter().chain(&worktrees) {
+            let path = Path::new(path);
+            let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            if path.starts_with(&canonical) {
+                return Err(EngineError(
+                    "A project folder or worktree is inside Hearth's data folder, so deleting it would delete your work. Nothing was changed."
+                        .into(),
+                ));
+            }
+        }
+        Ok(data)
+    }
+
     /// Ends every turn and session, closes the store and removes the data
     /// folder. Project folders and worktrees are not touched.
     pub async fn delete_all_data(&self) -> Result<(), EngineError> {
-        let data = self.data_dir()?;
+        let data = self.check_delete_all_data()?;
         let running: Vec<_> = lock(&self.inner.work)
             .iter()
             .filter(|(_, work)| matches!(work, ThreadWork::Turn(_)))
@@ -113,7 +131,7 @@ impl Engine {
         *lock(&self.inner.store) = hearth_core::store::Store::open_in_memory()?;
         #[cfg(unix)]
         super::bridge::remove_stale_sockets(&data, &self.inner.home);
-        remove_data_dir(&data, &data, &self.inner.home)
+        remove_data_dir(&data, &self.inner.home)
     }
 
     fn data_dir(&self) -> Result<PathBuf, EngineError> {
@@ -185,9 +203,9 @@ impl Engine {
         line(format!("Database size: {db_size} bytes"));
         line(String::new());
         line("Settings in use".into());
-        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
         for key in &facts.setting_keys {
-            *kinds.entry(setting_shape(key)).or_default() += 1;
+            *kinds.entry(setting_family(key)).or_default() += 1;
         }
         if kinds.is_empty() {
             line("(none)".into());
@@ -203,38 +221,26 @@ impl Engine {
             line("(none)".into());
         }
         for failure in &facts.failures {
-            let text = if failure.turn_end {
-                format!("turn ended: {}", redactor.redact(&failure.text))
+            let what = if failure.kind == "error event" {
+                "error event".to_owned()
             } else {
-                redactor.redact(&failure.text)
+                format!("turn ended: {}", failure.kind)
             };
             line(format!(
                 "{} {} {}",
                 utc_iso(UNIX_EPOCH + std::time::Duration::from_millis(failure.at_ms.max(0) as u64)),
                 redactor.redact(&failure.agent),
-                one_line(&text)
+                redactor.redact(&what)
             ));
         }
         Ok(out)
     }
 }
 
-/// `thread.<id>.selectedModel` becomes `thread.*.selectedModel`: the id names
-/// a thread, so it stays out of the report.
-fn setting_shape(key: &str) -> String {
-    let mut parts: Vec<&str> = key.split('.').collect();
-    if parts.len() >= 3 && parts[0] == "thread" {
-        parts[1] = "*";
-    }
-    parts.join(".")
-}
-
-fn one_line(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(MESSAGE_LIMIT) {
-        Some((cut, _)) => format!("{}...", &flat[..cut]),
-        None => flat,
-    }
+/// A setting key reduced to its family: the text before the first `:` or `.`.
+/// The rest of a key can name a thread, a checkout path or a branch.
+fn setting_family(key: &str) -> &str {
+    key.split([':', '.']).next().unwrap_or_default()
 }
 
 fn db_size(inner: &Inner) -> u64 {
@@ -330,23 +336,15 @@ fn write_export(data: &Path, home: &Path, stamp: &str, text: &str) -> Result<Pat
     Err("Cannot find a free file name for the report.".into())
 }
 
-/// Removes `target` when it is the configured data folder: a real folder (not
-/// a link), not the home folder or anything above it. Links inside are removed,
-/// not followed.
-pub(super) fn remove_data_dir(
-    configured: &Path,
-    target: &Path,
-    home: &Path,
-) -> Result<(), EngineError> {
-    if target != configured {
-        return Err("That is not Hearth's data folder.".into());
-    }
-    let meta = std::fs::symlink_metadata(target)
+/// The canonical data folder when it is safe to delete: a real folder (not a
+/// link), not the home folder or anything above it.
+fn check_data_dir(data: &Path, home: &Path) -> Result<PathBuf, EngineError> {
+    let meta = std::fs::symlink_metadata(data)
         .map_err(|_| EngineError("Hearth's data folder cannot be read.".into()))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Hearth's data folder is a link, not a folder.".into());
     }
-    let canonical = target
+    let canonical = data
         .canonicalize()
         .map_err(|_| EngineError("Hearth's data folder cannot be read.".into()))?;
     let homes = [Some(home.to_path_buf()), home.canonicalize().ok()];
@@ -354,14 +352,21 @@ pub(super) fn remove_data_dir(
         || homes
             .iter()
             .flatten()
-            .any(|h| h.starts_with(&canonical) || h.starts_with(target))
+            .any(|h| h.starts_with(&canonical) || h.starts_with(data))
     {
         return Err("Refusing to delete a folder that holds your home folder.".into());
     }
     FsGuard::new([canonical.clone()], home.to_path_buf())
-        .try_check(target)
+        .try_check(data)
         .map_err(|_| EngineError("Hearth's data folder is not allowed.".into()))?;
-    std::fs::remove_dir_all(target)
+    Ok(canonical)
+}
+
+/// Removes the configured data folder after [`check_data_dir`]. Links inside
+/// are removed, not followed.
+fn remove_data_dir(data: &Path, home: &Path) -> Result<(), EngineError> {
+    check_data_dir(data, home)?;
+    std::fs::remove_dir_all(data)
         .map_err(|e| EngineError(format!("Cannot delete the data folder: {}", e.kind())))
 }
 
@@ -435,12 +440,23 @@ impl Redactor {
                     continue 'scan;
                 }
             }
-            if ["/Users/", "/private/", "/var/", "/Volumes/"]
-                .iter()
-                .any(|p| rest.starts_with(p))
+            if [
+                "file://",
+                "/Users/",
+                "/private/",
+                "/var/",
+                "/Volumes/",
+                "/tmp/",
+                "/opt/",
+                "/home/",
+                "/etc/",
+                "/Applications/",
+            ]
+            .iter()
+            .any(|p| rest.starts_with(p))
             {
                 out.push_str("<path>");
-                rest = skip_path(rest);
+                rest = skip_path(rest.strip_prefix("file://").unwrap_or(rest));
                 continue;
             }
             out.push(first);
@@ -612,6 +628,18 @@ mod tests {
                 "folders",
             ),
             ("tmp /var/folders/xy/T/file", "tmp <path>", "folders"),
+            ("at /tmp/build/x.log", "at <path>", "build"),
+            (
+                "see /opt/tool/bin /home/bob/f /etc/hosts",
+                "see <path> <path> <path>",
+                "hosts",
+            ),
+            ("run /Applications/Foo.app/x", "run <path>", "Foo"),
+            (
+                "open file:///Users/pat/secret.txt now",
+                "open <path> now",
+                "secret",
+            ),
             (
                 "key abcdef0123456789abcdef0123456789 end",
                 "key <redacted> end",
@@ -637,10 +665,10 @@ mod tests {
         assert_eq!(r.redact("home /Users/pat ok"), "home ~ ok");
     }
 
-    // Fails if the data folder can be removed through a link, under another
-    // name, or when it is (or holds) the home folder.
+    // Fails if the data folder can be removed through a link or when it is
+    // (or holds) the home folder.
     #[test]
-    fn delete_all_refuses_a_link_a_stranger_and_the_home_folder() {
+    fn delete_all_refuses_a_link_and_the_home_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let (real, home) = (base.join("real"), base.join("home"));
@@ -648,10 +676,9 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let link = base.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert!(remove_data_dir(&link, &link, &home).is_err());
-        assert!(remove_data_dir(&real, &home, &home).is_err());
-        assert!(remove_data_dir(&home, &home, &home).is_err());
-        assert!(remove_data_dir(&base, &base, &home).is_err());
+        assert!(remove_data_dir(&link, &home).is_err());
+        assert!(remove_data_dir(&home, &home).is_err());
+        assert!(remove_data_dir(&base, &home).is_err());
         assert!(real.exists() && home.exists());
     }
 }

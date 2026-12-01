@@ -849,8 +849,7 @@ impl Store {
     }
 
     /// Counts, setting names and the latest failures, for the diagnostics
-    /// report. Message text is returned as stored; the caller redacts it. No
-    /// prompt, reply or tool output is read.
+    /// report. No prompt, reply, tool output or error text is read.
     pub fn diagnostic_facts(&self, failure_limit: usize) -> Result<DiagnosticFacts> {
         let count = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
         let mut stmt = self.conn.prepare("SELECT key FROM settings ORDER BY key")?;
@@ -858,7 +857,9 @@ impl Store {
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut stmt = self.conn.prepare(
-            "SELECT t.created_at, s.agent_id, e.kind, e.payload_json
+            "SELECT t.created_at, s.agent_id,
+                    CASE e.kind WHEN 'error' THEN 'error event'
+                         ELSE json_extract(e.payload_json, '$.stopReason') END
              FROM events e
              JOIN turns t ON t.id = e.turn_id
              JOIN agent_sessions s ON s.id = t.agent_session_id
@@ -870,24 +871,10 @@ impl Store {
         )?;
         let failures = stmt
             .query_map([failure_limit as i64], |r| {
-                let kind: String = r.get(2)?;
-                let payload: String = r.get(3)?;
-                let payload: serde_json::Value =
-                    serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null);
-                let field = if kind == "error" {
-                    "message"
-                } else {
-                    "stopReason"
-                };
                 Ok(FailureRow {
                     at_ms: r.get(0)?,
                     agent: r.get(1)?,
-                    turn_end: kind != "error",
-                    text: payload
-                        .get(field)
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_owned(),
+                    kind: r.get(2)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -904,14 +891,14 @@ impl Store {
 }
 
 /// An error event or a failed turn end, newest first in [`DiagnosticFacts`].
+/// Carries no message text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailureRow {
     /// When the turn started, in milliseconds since the epoch.
     pub at_ms: i64,
     pub agent: String,
-    /// A failed turn end (`text` is the stop reason) rather than an error event.
-    pub turn_end: bool,
-    pub text: String,
+    /// `error event`, or the stop reason of a failed turn end.
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
