@@ -1,38 +1,42 @@
 {
   "store.load_thread_2000_turns_ms": {
     "unit": "ms",
-    "median": 11.352,
-    "p95": 22.11,
+    "median": 22.152,
+    "p95": 31.437,
     "budget": 150,
     "budget_stat": "median",
     "tolerance": 0.5,
-    "runner": "local-arm64"
+    "runner": "github-macos-15",
+    "note": "first CI sample (one run); tolerance kept until more samples exist"
   },
   "diff.turn_5000_lines_ms": {
     "unit": "ms",
-    "median": 75.192,
-    "p95": 81.117,
+    "median": 76.648,
+    "p95": 86.633,
     "budget": 200,
     "budget_stat": "median",
     "tolerance": 0.3,
-    "runner": "local-arm64"
+    "runner": "github-macos-15",
+    "note": "first CI sample (one run); tolerance kept until more samples exist"
   },
   "diff.worktree_5000_lines_ms": {
     "unit": "ms",
-    "median": 169.666,
-    "p95": 322.625,
+    "median": 103.725,
+    "p95": 142.158,
     "budget": 200,
     "budget_stat": "median",
     "tolerance": 0.5,
-    "runner": "local-arm64"
+    "runner": "github-macos-15",
+    "note": "first CI sample (one run); tolerance kept until more samples exist"
   },
   "engine.stream_200tps_event_latency_ms": {
     "unit": "ms",
-    "median": 11.281,
-    "p95": 18.905,
+    "median": 10.436,
+    "p95": 19.225,
     "budget": 30,
     "budget_stat": "p95",
     "tolerance": 0.5,
-    "runner": "local-arm64"
+    "runner": "github-macos-15",
+    "note": "first CI sample (one run); tolerance kept until more samples exist"
   }
 }
