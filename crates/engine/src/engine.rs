@@ -418,9 +418,13 @@ impl Engine {
     /// Canonicalizes the path, refuses one the guard denies, adds the folder
     /// as an allowed root. Adding a known project returns it.
     pub fn add_project(&self, path: &str) -> Result<Project, EngineError> {
-        let canon = Path::new(path)
-            .canonicalize()
-            .map_err(|e| EngineError(format!("cannot open {path}: {e}")))?;
+        let canon = Path::new(path).canonicalize().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                EngineError(format!("No folder at {path}."))
+            } else {
+                EngineError(format!("Cannot open {path}: {e}"))
+            }
+        })?;
         if !canon.is_dir() {
             return Err(EngineError(format!("{} is not a folder", canon.display())));
         }
