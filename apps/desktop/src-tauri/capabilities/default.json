@@ -30,7 +30,7 @@
     "allow-turn-diff-file",
     "allow-archive-thread",
     "allow-restore-thread",
-    "allow-cleanup-path",
+    "allow-cleanup-state",
     "allow-remove-thread-worktree",
     "allow-delete-thread-branch",
     "allow-staged-review",

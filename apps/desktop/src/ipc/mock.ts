@@ -170,7 +170,7 @@ export function createMockIpc(options: Options = {}): Ipc {
     },
     listThreads: async (projectId) => threads.filter((t) => t.projectId === projectId),
     worktreeInfo: async () => ({ isGit: false, base: null, reason: null }),
-    cleanupPath: async () => null,
+    cleanupState: async () => null,
     removeThreadWorktree: async () => { throw new Error("This thread has no worktree."); },
     deleteThreadBranch: async () => { throw new Error("This thread has no worktree."); },
     async createThread(projectId, agent, _base, _parent, profileId) {
@@ -519,7 +519,10 @@ function demoLayer({ ipc, projects, threads, turns, profileStore, id }: DemoDeps
     worktreeDiffFile: async (threadId, _reviewId, fileId) => (threadId === "th3" ? (DEMO_DIFFS.get(fileId) ?? null) : null),
     turnDiffFiles: async (threadId) => (threadId === "th3" ? DEMO_FILES : null),
     turnDiffFile: async (threadId, _turnId, fileId) => (threadId === "th3" ? (DEMO_DIFFS.get(fileId) ?? null) : null),
-    cleanupPath: async (threadId) => (live(threadId)?.worktree ? `/work/demo-worktrees/${threadId}` : null),
+    cleanupState: async (threadId) => {
+      const wt = live(threadId);
+      return wt ? { path: `/work/demo-worktrees/${threadId}`, worktreeRemoved: !wt.worktree, branchDeleted: !wt.branchLive } : null;
+    },
     async removeThreadWorktree(threadId, discard) {
       const wt = live(threadId);
       if (!wt?.worktree) throw noWorktree();
@@ -533,6 +536,7 @@ function demoLayer({ ipc, projects, threads, turns, profileStore, id }: DemoDeps
     async deleteThreadBranch(threadId, discard) {
       const wt = live(threadId);
       if (!wt?.branchLive) throw noWorktree();
+      if (wt.worktree) throw new Error("No successful worktree removal was recorded.");
       if (!discard) return { kind: "needsConfirm", unmergedCommits: 2, tip: head };
       wt.branchLive = false;
       return { kind: "done", tip: head };

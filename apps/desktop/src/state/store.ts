@@ -3,6 +3,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   CommitResult,
   DeleteBranchOutcome,
+  CleanupState,
   RemoveWorktreeOutcome,
   DiffStat,
   PrDraft,
@@ -80,7 +81,7 @@ export type AppState = {
   createThread(projectId: string, agent: AgentId, base: string | null, parent?: string | null, profileId?: string): Promise<string | null>;
   selectThread(threadId: string): Promise<void>;
   setArchived(threadId: string, archived: boolean): Promise<void>;
-  cleanupPath(threadId: string): Promise<string | null>;
+  cleanupState(threadId: string): Promise<CleanupState | null>;
   removeThreadWorktree(threadId: string, discard: boolean): Promise<RemoveWorktreeOutcome>;
   deleteThreadBranch(threadId: string, discard: boolean): Promise<DeleteBranchOutcome>;
   stagedReview(threadId: string): Promise<StagedReview>;
@@ -347,7 +348,7 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       saveAgentProfiles: (agent, profiles, defaultProfile) => ipc.saveAgentProfiles(agent, profiles, defaultProfile),
       draftProfileSwitch: (threadId, profileId) => ipc.draftProfileSwitch(threadId, profileId),
       worktreeInfo: (projectId) => ipc.worktreeInfo(projectId),
-      cleanupPath: (threadId) => ipc.cleanupPath(threadId),
+      cleanupState: (threadId) => ipc.cleanupState(threadId),
       removeThreadWorktree: (threadId, discard) => ipc.removeThreadWorktree(threadId, discard),
       deleteThreadBranch: (threadId, discard) => ipc.deleteThreadBranch(threadId, discard),
       stagedReview: (threadId) => ipc.stagedReview(threadId),

@@ -26,7 +26,7 @@ fn main() {
             "turn_diff_file",
             "archive_thread",
             "restore_thread",
-            "cleanup_path",
+            "cleanup_state",
             "remove_thread_worktree",
             "delete_thread_branch",
             "staged_review",

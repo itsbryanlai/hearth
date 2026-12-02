@@ -247,8 +247,11 @@ async fn staged_review(
 }
 
 #[tauri::command]
-fn cleanup_path(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<Option<String>, String> {
-    engine.cleanup_path(&thread_id).map_err(show)
+fn cleanup_state(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+) -> Result<Option<hearth_engine::CleanupState>, String> {
+    engine.cleanup_state(&thread_id).map_err(show)
 }
 
 #[tauri::command]
@@ -623,7 +626,7 @@ fn main() {
             turn_diff_file,
             archive_thread,
             restore_thread,
-            cleanup_path,
+            cleanup_state,
             remove_thread_worktree,
             delete_thread_branch,
             staged_review,
