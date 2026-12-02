@@ -587,7 +587,7 @@ impl Engine {
             .ok_or("unknown project")?;
         lock(&self.inner.guard)
             .try_check(Path::new(&project.path))
-            .map_err(|e| EngineError(e.to_string()))?;
+            .map_err(guard_error)?;
         let path = Path::new(&project.path);
         match hearth_core::git::project_root(path, &self.inner.home) {
             Ok(_) => Ok(WorktreeInfo {
@@ -618,7 +618,7 @@ impl Engine {
         let cwd = PathBuf::from(&thread.cwd);
         let checked = lock(&self.inner.guard)
             .try_check(&cwd)
-            .map_err(|e| EngineError(e.to_string()))?
+            .map_err(guard_error)?
             .as_path()
             .to_path_buf();
         if checked != cwd {
@@ -841,7 +841,7 @@ impl Engine {
             .ok_or("unknown project")?;
         lock(&self.inner.guard)
             .try_check(Path::new(&project.path))
-            .map_err(|e| EngineError(e.to_string()))?;
+            .map_err(guard_error)?;
         let profile_id = self.resolve_profile(&project.id, &agent, profile_id.as_deref())?;
         let worktree = if let Some(base) = base {
             let path = PathBuf::from(&project.path);
@@ -2002,7 +2002,7 @@ impl Engine {
         let cwd = PathBuf::from(&thread.cwd);
         lock(&self.inner.guard)
             .try_check(&cwd)
-            .map_err(|d| EngineError(d.to_string()))?;
+            .map_err(guard_error)?;
         let registered = self.registration(&session.agent)?;
         let passthrough = self.passthrough_names(registered.adapter.passthrough())?;
         let profile_dir = self.profile_dir(registered, session)?;
@@ -2388,6 +2388,19 @@ async fn run_turn(
                 return;
             }
         }
+    }
+}
+
+/// A folder that is gone gets an actionable sentence; other refusals keep their text.
+fn guard_error(denied: hearth_core::fsguard::Denied) -> EngineError {
+    match denied {
+        hearth_core::fsguard::Denied::Unresolvable(path, std::io::ErrorKind::NotFound) => {
+            EngineError(format!(
+                "The folder for this project no longer exists: {}. Restore it, or remove the project from Hearth (project menu → Remove from Hearth…).",
+                path.display()
+            ))
+        }
+        other => EngineError(other.to_string()),
     }
 }
 
