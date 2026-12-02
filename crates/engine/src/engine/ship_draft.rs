@@ -82,13 +82,18 @@ impl Engine {
 
         let registered = self.registration(&session.agent)?;
         let passthrough = self.passthrough_names(registered.adapter.passthrough())?;
+        let profile_dir = self.profile_dir(registered, &session)?;
         let cwd = std::path::PathBuf::from(&thread.cwd);
         let work = async {
             let opened = tokio::time::timeout(
                 Duration::from_secs(30),
-                registered
-                    .adapter
-                    .open_session(&cwd, None, &passthrough, None),
+                registered.adapter.open_session(
+                    &cwd,
+                    None,
+                    &passthrough,
+                    None,
+                    profile_dir.as_deref(),
+                ),
             )
             .await
             .map_err(|_| EngineError("The agent did not open a session.".into()))?

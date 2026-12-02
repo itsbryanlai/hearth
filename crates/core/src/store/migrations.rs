@@ -80,4 +80,6 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE threads ADD COLUMN parent_thread_id TEXT;",
     // 5: raw agent events keep only their shape; the rewrite runs in code.
     "SELECT 1;",
+    // 6: the agent profile (a user-named config folder) a session runs under; NULL = the agent's own default login.
+    "ALTER TABLE agent_sessions ADD COLUMN profile_id TEXT;",
 ];

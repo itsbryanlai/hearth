@@ -169,7 +169,8 @@ impl Engine {
         let (projects, worktrees) = self.checkouts()?;
         let facts = lock(&self.inner.store).diagnostic_facts(FAILURE_LIMIT)?;
         let db_size = db_size(&self.inner);
-        let redactor = Redactor::new(&self.inner.home, data.as_deref(), &projects, &worktrees);
+        let redactor = Redactor::new(&self.inner.home, data.as_deref(), &projects, &worktrees)
+            .with_profile_dirs(&self.profile_dirs());
 
         let mut out = String::new();
         let mut line = |text: String| {
@@ -411,6 +412,21 @@ impl Redactor {
         add(home, "~".into());
         roots.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
         Self { roots }
+    }
+
+    /// Adds profile folders as typed. Literal text only: the folders are never
+    /// opened or canonicalized.
+    pub(super) fn with_profile_dirs(mut self, dirs: &[String]) -> Self {
+        for (n, dir) in dirs.iter().enumerate() {
+            let literal = dir.trim_end_matches('/');
+            if literal.len() > 1 {
+                self.roots
+                    .push((literal.to_owned(), format!("<profile folder {}>", n + 1)));
+            }
+        }
+        self.roots
+            .sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+        self
     }
 
     pub(super) fn redact(&self, text: &str) -> String {

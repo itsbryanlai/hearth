@@ -222,6 +222,7 @@ impl AgentAdapter for QwenAdapter {
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
         mcp: Option<&'a McpServerSpec>,
+        _profile_dir: Option<&'a Path>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         Box::pin(async move {
             let launcher = self.0.clone();

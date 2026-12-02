@@ -124,7 +124,12 @@ pub struct AgentSession {
     pub agent: AgentId,
     pub model: String,
     pub external_session_id: Option<String>,
+    /// The profile the session runs under; `None` is the agent's own default login.
+    pub profile_id: Option<String>,
 }
+
+/// `(id, agent, model, external session id, profile id)` of an `agent_sessions` row.
+type SessionRow = (String, String, String, Option<String>, Option<String>);
 
 /// An event to append: the normalized event plus the agent's raw payload.
 /// The store keeps only the raw payload's shape (field names and value types,
@@ -369,6 +374,17 @@ impl Store {
         new: NewThread<'_>,
         agent: &AgentId,
     ) -> Result<Thread> {
+        self.create_thread_with_profile(project, new, agent, None)
+    }
+
+    /// `create_thread_with_session`, the first session running under `profile_id`.
+    pub fn create_thread_with_profile(
+        &mut self,
+        project: &ProjectId,
+        new: NewThread<'_>,
+        agent: &AgentId,
+        profile_id: Option<&str>,
+    ) -> Result<Thread> {
         let id = ThreadId::new();
         let session = AgentSessionId::new();
         let tx = self.conn.transaction()?;
@@ -392,14 +408,15 @@ impl Store {
         )?;
         tx.execute(
             &format!(
-                "INSERT INTO agent_sessions (id, thread_id, agent_id, model, permission_mode, external_session_id, started_at)
-                 VALUES (?1, ?2, ?3, '', ?4, NULL, {NOW_MS})"
+                "INSERT INTO agent_sessions (id, thread_id, agent_id, model, permission_mode, external_session_id, profile_id, started_at)
+                 VALUES (?1, ?2, ?3, '', ?4, NULL, ?5, {NOW_MS})"
             ),
             params![
                 session.0,
                 id.0,
                 to_text(agent)?,
-                to_text(&PermissionMode::Default)?
+                to_text(&PermissionMode::Default)?,
+                profile_id
             ],
         )?;
         let thread = tx.query_row(THREAD_SELECT_BY_ID, [&id.0], thread_from_row)?;
@@ -669,22 +686,35 @@ impl Store {
     /// Switches the thread to `agent`: a new empty session row (same permission
     /// mode, no model or native session) and no remembered model choice, which
     /// belonged to the previous agent. One transaction.
-    pub fn switch_agent(&mut self, thread: &ThreadId, agent: &AgentId) -> Result<AgentSessionId> {
-        let next = AgentSessionId::new();
+    pub fn switch_agent(
+        &mut self,
+        thread: &ThreadId,
+        agent: &AgentId,
+        profile_id: Option<&str>,
+    ) -> Result<AgentSessionId> {
         let tx = self.conn.transaction()?;
-        let affected = tx.execute(
-            &format!(
-                "INSERT INTO agent_sessions (id, thread_id, agent_id, model, permission_mode, external_session_id, started_at)
-                 SELECT ?1, thread_id, ?2, '', permission_mode, NULL, {NOW_MS}
-                 FROM agent_sessions WHERE thread_id = ?3
-                 ORDER BY started_at DESC, rowid DESC LIMIT 1"
-            ),
-            params![next.0, to_text(agent)?, thread.0],
-        )?;
-        if affected == 0 {
-            return Err(rusqlite::Error::QueryReturnedNoRows.into());
-        }
+        let next = insert_next_session(&tx, thread, agent, profile_id)?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [model_key(thread)])?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    /// Starts a new empty session of the thread's current agent under
+    /// `profile_id` (`None` = the default login). The remembered model choice
+    /// stays: it belongs to the agent, not the account.
+    pub fn switch_profile(
+        &mut self,
+        thread: &ThreadId,
+        profile_id: Option<&str>,
+    ) -> Result<AgentSessionId> {
+        let tx = self.conn.transaction()?;
+        let agent: String = tx.query_row(
+            "SELECT agent_id FROM agent_sessions WHERE thread_id = ?1
+             ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [&thread.0],
+            |r| r.get(0),
+        )?;
+        let next = insert_next_session(&tx, thread, &from_text(&agent)?, profile_id)?;
         tx.commit()?;
         Ok(next)
     }
@@ -752,21 +782,22 @@ impl Store {
 
     /// The thread's newest agent session.
     pub fn latest_agent_session(&self, thread: &ThreadId) -> Result<Option<AgentSession>> {
-        let row: Option<(String, String, String, Option<String>)> = self
+        let row: Option<SessionRow> = self
             .conn
             .query_row(
-                "SELECT id, agent_id, model, external_session_id FROM agent_sessions
+                "SELECT id, agent_id, model, external_session_id, profile_id FROM agent_sessions
                  WHERE thread_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
                 [&thread.0],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        row.map(|(id, agent, model, external_session_id)| {
+        row.map(|(id, agent, model, external_session_id, profile_id)| {
             Ok(AgentSession {
                 id: AgentSessionId(id),
                 agent: from_text(&agent)?,
                 model,
                 external_session_id,
+                profile_id,
             })
         })
         .transpose()
@@ -1006,6 +1037,28 @@ fn put_setting(conn: &Connection, key: &str, value: &serde_json::Value) -> Resul
     Ok(())
 }
 
+fn insert_next_session(
+    conn: &Connection,
+    thread: &ThreadId,
+    agent: &AgentId,
+    profile_id: Option<&str>,
+) -> Result<AgentSessionId> {
+    let next = AgentSessionId::new();
+    let affected = conn.execute(
+        &format!(
+            "INSERT INTO agent_sessions (id, thread_id, agent_id, model, permission_mode, external_session_id, profile_id, started_at)
+             SELECT ?1, thread_id, ?2, '', permission_mode, NULL, ?4, {NOW_MS}
+             FROM agent_sessions WHERE thread_id = ?3
+             ORDER BY started_at DESC, rowid DESC LIMIT 1"
+        ),
+        params![next.0, to_text(agent)?, thread.0, profile_id],
+    )?;
+    if affected == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows.into());
+    }
+    Ok(next)
+}
+
 fn continue_session(
     conn: &Connection,
     previous: &AgentSessionId,
@@ -1015,8 +1068,8 @@ fn continue_session(
     let next = AgentSessionId::new();
     let affected = conn.execute(
         &format!(
-            "INSERT INTO agent_sessions (id, thread_id, agent_id, model, permission_mode, external_session_id, started_at)
-             SELECT ?1, thread_id, agent_id, ?2, permission_mode, ?3, {NOW_MS}
+            "INSERT INTO agent_sessions (id, thread_id, agent_id, model, permission_mode, external_session_id, profile_id, started_at)
+             SELECT ?1, thread_id, agent_id, ?2, permission_mode, ?3, profile_id, {NOW_MS}
              FROM agent_sessions WHERE id = ?4"
         ),
         params![next.0, model, external_id, previous.0],

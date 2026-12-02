@@ -3,7 +3,7 @@
 use hearth_core::store::StoreError;
 pub use hearth_core::store::UsageRow;
 use hearth_protocol::{AgentEvent, AgentId, ProjectId, ThreadId, TurnId, UserInput};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +25,38 @@ pub struct ThreadSummary {
     pub archived: bool,
     /// The thread whose hand-off created this one.
     pub parent_thread_id: Option<ThreadId>,
+    /// The profile the current session runs under; `None` is the agent's own
+    /// default login.
+    pub profile: Option<ProfileRef>,
+}
+
+/// A profile as a thread shows it. A deleted profile keeps its id and reads
+/// "Removed profile".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileRef {
+    pub id: String,
+    pub label: String,
+}
+
+/// One saved profile: a user-chosen label and the agent's config folder, kept
+/// as typed (a `~/` start is expanded as text). Hearth never opens the folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProfile {
+    /// A random local row key; empty on a new row (the engine fills it in).
+    #[serde(default)]
+    pub id: String,
+    pub label: String,
+    pub config_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProfiles {
+    pub profiles: Vec<AgentProfile>,
+    /// `None` is the agent's own default login.
+    pub default_profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -50,6 +82,8 @@ pub struct InstalledAgent {
     pub label: &'static str,
     pub status: AgentStatus,
     pub remembers_approvals: bool,
+    /// Whether the agent can run under a profile (a separate login folder).
+    pub supports_profiles: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
