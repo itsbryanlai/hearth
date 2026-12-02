@@ -106,7 +106,7 @@ export function ThreadView() {
               <Icon name="ship" />
               <span className="lbl">Ship</span>
             </button>
-            <Menu className="btn icon" trigger={<><Icon name="more" /><span className="sr">More actions</span></>}>
+            <Menu align="end" className="btn icon" trigger={<><Icon name="more" /><span className="sr">More actions</span></>}>
               <MenuItem disabled={locked || targets.length === 0} onSelect={() => openDialog("handoff")}><Icon name="swap" /> Hand off…</MenuItem>
               {supportsProfiles ? <MenuItem disabled={locked} onSelect={() => openDialog("profile")}><Icon name="swap" /> Switch profile…</MenuItem> : null}
               <MenuItem disabled={running || archivePending} onSelect={() => void setArchived(thread.id, !archived)}>

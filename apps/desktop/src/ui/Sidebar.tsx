@@ -63,7 +63,7 @@ export function Sidebar() {
                 <button type="button" className="btn ghost icon sm proj-add" aria-label={`New thread in ${p.name}`} disabled={agents.length === 0} onClick={() => setDialog({ kind: "new", projectId: p.id })}>
                   <Icon name="plus" />
                 </button>
-                <Menu className="btn ghost icon sm proj-add" trigger={<><Icon name="more" /><span className="sr">{`Actions for ${p.name}`}</span></>}>
+                <Menu align="end" className="btn ghost icon sm proj-add" trigger={<><Icon name="more" /><span className="sr">{`Actions for ${p.name}`}</span></>}>
                   <MenuItem onSelect={() => setDialog({ kind: "remove", projectId: p.id })}>Remove from Hearth…</MenuItem>
                 </Menu>
               </div>

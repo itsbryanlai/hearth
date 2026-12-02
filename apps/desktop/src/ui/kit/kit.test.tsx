@@ -43,6 +43,16 @@ test("fails if Tab can leave an open dialog", () => {
   expect(document.activeElement).toBe(first);
 });
 
+test("fails if a right-edge menu is not end-aligned (it would be clipped by its container)", () => {
+  render(
+    <Menu trigger="Pick" align="end">
+      <MenuItem onSelect={() => {}}>Do it</MenuItem>
+    </Menu>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Pick" }));
+  expect(screen.getByRole("menu").getAttribute("data-align")).toBe("end");
+});
+
 test("fails if a menu stays open after an outside click or after choosing an item", () => {
   let chosen = 0;
   render(

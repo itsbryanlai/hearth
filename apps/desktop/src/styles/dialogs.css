@@ -7,6 +7,7 @@
 .dialog footer { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 18px; }
 .menu { position: relative; display: inline-block; }
 .pop { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; min-width: 200px; padding: 6px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--ring), var(--float); display: flex; flex-direction: column; }
+.pop[data-align="end"] { left: auto; right: 0; }
 .pop button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
 .pop button:hover:not(:disabled) { background: var(--sand); }
 .pop .check { margin-left: auto; opacity: 0; }
