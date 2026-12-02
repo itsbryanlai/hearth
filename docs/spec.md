@@ -250,7 +250,7 @@ docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
 ### 7.3 How we measure
 
 - A dev-only **perf HUD** (frame times, long tasks, IPC latency) that is compiled out of release builds.
-- A **benchmark suite** runs in CI on a macOS runner and fails the build on a budget miss. It gates the data-path benches (store load, diffs, event latency), which also fail on regression beyond their tolerance, and the window budgets the runner can measure on the release app: cold start, opening a 2,000-turn thread, rendering a 5,000-line diff, and idle memory. The whole-worktree diff is checked against its budget only, because the runner's own variance exceeds the regression tolerance.
+- A **benchmark suite** runs in CI on a macOS runner and fails the build on a budget miss. It gates the data-path benches (store load, diffs, event latency), which also fail on median regression beyond their tolerance, and the window budgets the runner can measure on the release app: cold start, opening a 2,000-turn thread, rendering a 5,000-line diff, and idle memory. The whole-worktree diff is checked against its budget only, because the runner's own variance exceeds the regression tolerance.
 - Streaming dropped frames, scroll rate and keystroke latency are measured and reported in CI but do not gate it: the CI VM itself misses frames at idle. They are certified on the maintainer's Mac with Xcode Instruments (Animation Hitches) before each release. Scroll rate counts display refreshes missed, so callback timing jitter inside one refresh does not count as a dropped frame.
 - A dropped frame in the streaming benchmark is filed as a bug, same as a crash.
 
