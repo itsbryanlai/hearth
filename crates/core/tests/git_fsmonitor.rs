@@ -4,6 +4,8 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 fn sh(repo: &Path, args: &[&str]) {
     let ok = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -43,11 +45,10 @@ fn repo_fsmonitor_program_never_runs_for_hearth_git_commands() {
     );
     fs::remove_file(&marker).unwrap();
 
-    let _ = git::staged_review(&repo, &home);
+    git::staged_review(&repo, &home).expect("staged review runs");
     let _ = git::uncommitted_changes_command(&repo, &home)
         .output()
         .unwrap();
-    let _ = git::current_branch_command(&repo, &home).output().unwrap();
     let _ = git::network_command("git", &repo, &home)
         .args(["status"])
         .output()

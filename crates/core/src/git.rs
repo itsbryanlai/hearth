@@ -167,7 +167,9 @@ fn local_command(cwd: &Path, home: &Path) -> Command {
         .env("HOME", home)
         .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-C")
-        .arg(cwd);
+        .arg(cwd)
+        // Works on every git; the env form below needs git 2.31 or newer.
+        .args(["-c", "core.fsmonitor=false"]);
     disable_repo_fsmonitor(&mut command);
     command
 }
