@@ -70,6 +70,7 @@ export type AppState = {
   /** Recounts the thread's changes; one request at a time per thread, and a result older than a newer request is dropped. */
   refreshDiffStat(threadId: string): Promise<void>;
   init(): Promise<void>;
+  /** Resolves when added; rejects with the reason (missing folder, already added). */
   addProject(path: string): Promise<void>;
   projectRemovalSummary: Ipc["projectRemovalSummary"];
   /** Removes the project from Hearth and drops it, its threads and their transcripts from the sidebar. Throws on refusal. */
@@ -297,15 +298,12 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
         await detection;
       },
       async addProject(path) {
-        try {
-          const project = await ipc.addProject(path);
-          set((s) => ({
-            projects: [...s.projects, project],
-            threads: { ...s.threads, [project.id]: [] },
-          }));
-        } catch (e) {
-          fail(e);
-        }
+        const project = await ipc.addProject(path);
+        if (get().projects.some((p) => p.id === project.id)) throw new Error(`${project.name} is already in Hearth.`);
+        set((s) => ({
+          projects: [...s.projects, project],
+          threads: { ...s.threads, [project.id]: [] },
+        }));
       },
       projectRemovalSummary: (projectId) => ipc.projectRemovalSummary(projectId),
       async removeProject(projectId) {

@@ -370,6 +370,16 @@ async fn add_project_refuses_a_protected_folder() {
     assert!(engine.list_projects().unwrap().is_empty());
 }
 
+// Fails if a missing path is reported with the raw io text instead of "No folder at".
+#[tokio::test]
+async fn add_project_refuses_a_missing_path_in_plain_words() {
+    let w = world();
+    let (engine, _rx) = engine(&w, fixture("acp-cancel.jsonl"));
+    let missing = w.home.join("nope");
+    let err = engine.add_project(missing.to_str().unwrap()).unwrap_err();
+    assert_eq!(err.0, format!("No folder at {}.", missing.display()));
+}
+
 // Fails if a turn cut off by quitting stays open after reopening (the UI would
 // refuse new messages), or if sending again does not work.
 #[tokio::test]
