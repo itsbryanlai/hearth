@@ -5185,7 +5185,7 @@ async fn profile_folder_never_appears_in_the_diagnostics_export() {
                     },
                     dirs: Arc::default(),
                     supports: true,
-                    version_note: Some("2.0 config /vol/secret-profile-folder/claude".into()),
+                    version_note: Some("2.0 /vol/prof-a/x".into()),
                 }),
             }],
         },
@@ -5196,11 +5196,11 @@ async fn profile_folder_never_appears_in_the_diagnostics_export() {
     engine
         .save_agent_profiles(
             &AgentId::ClaudeCode,
-            vec![profile("Work", "/vol/secret-profile-folder")],
+            vec![profile("Work", "/vol/prof-a")],
             None,
         )
         .unwrap();
     let report = engine.diagnostics_preview().await.unwrap();
-    assert!(!report.contains("secret-profile-folder"), "{report}");
+    assert!(!report.contains("prof-a"), "{report}");
     assert!(report.contains("unsupported version"), "{report}");
 }
