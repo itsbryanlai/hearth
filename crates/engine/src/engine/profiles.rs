@@ -70,6 +70,27 @@ pub(super) fn profile_ref(
     })
 }
 
+/// `resolve_new` with a preference: the profile an earlier session of the same
+/// agent ran under (`Some(None)` = the default login), if it still exists.
+pub(super) fn resolve_preferred(
+    store: &Store,
+    supports: bool,
+    project: &ProjectId,
+    agent: &AgentId,
+    preferred: Option<Option<String>>,
+) -> Result<Option<String>, EngineError> {
+    if supports {
+        match preferred {
+            Some(None) => return Ok(None),
+            Some(Some(id)) if load_profiles(store, agent).iter().any(|p| p.id == id) => {
+                return Ok(Some(id));
+            }
+            _ => {}
+        }
+    }
+    resolve_new(store, supports, project, agent, None)
+}
+
 /// The profile a new session runs under. `requested`: `None` = the project's
 /// last choice for this agent, else the agent's default; `Some("")` = the
 /// agent's own default login; `Some(id)` = that profile. Agents without the
@@ -138,7 +159,7 @@ fn validate(home: &Path, profiles: Vec<AgentProfile>) -> Result<Vec<AgentProfile
             return Err(format!("Another profile is already named {label}.").into());
         }
         let dir = profile.config_dir.trim();
-        if dir.contains('\0') {
+        if dir.chars().any(char::is_control) {
             return Err("The folder path is not valid.".into());
         }
         let dir = if let Some(rest) = dir.strip_prefix("~/") {
@@ -149,6 +170,16 @@ fn validate(home: &Path, profiles: Vec<AgentProfile>) -> Result<Vec<AgentProfile
         } else {
             return Err("The folder must be a full path, starting with / or ~/.".into());
         };
+        let home_text = home.to_string_lossy();
+        let home_text = home_text.trim_end_matches('/');
+        let bare = dir.trim_end_matches('/');
+        if bare.is_empty()
+            || bare == "~"
+            || bare == home_text
+            || dir.split('/').any(|part| part == "..")
+        {
+            return Err("Choose a separate folder for the profile, with no .. in it.".into());
+        }
         let id = if profile.id.is_empty() {
             uuid::Uuid::new_v4().simple().to_string()
         } else {
@@ -196,6 +227,21 @@ impl Engine {
             return Err("This agent does not support profiles.".into());
         }
         let profiles = validate(&self.inner.home, profiles)?;
+        {
+            let store = lock(&self.inner.store);
+            for old in load_profiles(&store, agent) {
+                if let Some(new) = profiles.iter().find(|p| p.id == old.id)
+                    && new.config_dir != old.config_dir
+                    && store.profile_in_use(agent, &old.id)?
+                {
+                    return Err(format!(
+                        "Profile {} is used by threads; add a new profile for another folder.",
+                        old.label
+                    )
+                    .into());
+                }
+            }
+        }
         let default_profile = default_profile.filter(|id| !id.is_empty());
         if let Some(id) = &default_profile
             && !profiles.iter().any(|p| &p.id == id)

@@ -1546,8 +1546,14 @@ impl Engine {
         {
             let supports = registered.adapter.profile_env().is_some();
             let mut store = lock(&self.inner.store);
-            let profile =
-                profiles::resolve_new(&store, supports, &thread.project_id, &target, None)?;
+            let preferred = store.last_profile_of_agent(id, &target)?;
+            let profile = profiles::resolve_preferred(
+                &store,
+                supports,
+                &thread.project_id,
+                &target,
+                preferred,
+            )?;
             store.switch_agent(id, &target, profile.as_deref())?;
         }
         let previous = self.inner.sessions.lock().await.remove(id);

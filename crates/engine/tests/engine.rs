@@ -4831,6 +4831,7 @@ async fn profile_unsupported_agent_never_gets_a_folder_even_with_profiles_in_set
                     },
                     dirs: dirs.clone(),
                     supports: false,
+                    version_note: None,
                 }),
             }],
         },
@@ -4878,10 +4879,15 @@ struct ProfileProbe {
     inner: DraftAgent,
     supports: bool,
     dirs: Arc<std::sync::Mutex<Vec<Option<PathBuf>>>>,
+    /// Makes `availability` report this text as an unsupported version.
+    version_note: Option<String>,
 }
 
 impl AgentAdapter for ProfileProbe {
     fn availability(&self) -> AgentFuture<'_, AgentStatus> {
+        if let Some(version) = self.version_note.clone() {
+            return Box::pin(async move { AgentStatus::Unsupported { version } });
+        }
         self.inner.availability()
     }
 
@@ -4923,6 +4929,15 @@ async fn profile_save_validates_and_never_touches_the_folder() {
         ("relative path", vec![profile("A", "p/a")]),
         ("other user's home", vec![profile("A", "~bob/a")]),
         ("NUL", vec![profile("A", "/p/a\0b")]),
+        ("newline", vec![profile("A", "/p/a\nb")]),
+        ("tab", vec![profile("A", "/p/a\tb")]),
+        ("dot-dot", vec![profile("A", "/p/../a")]),
+        ("root", vec![profile("A", "/")]),
+        ("bare home marker", vec![profile("A", "~/")]),
+        (
+            "the home folder",
+            vec![profile("A", w.home.to_str().unwrap())],
+        ),
     ] {
         assert!(rows(bad).is_err(), "{name} was accepted");
     }
@@ -4938,6 +4953,29 @@ async fn profile_save_validates_and_never_touches_the_folder() {
     let saved = rows(vec![profile("Work", "~/.claude-work")]).unwrap();
     assert_eq!(saved.profiles[0].config_dir, denied.to_str().unwrap());
     assert!(!denied.exists(), "saving created the folder");
+
+    // A folder in use by a thread cannot be re-pointed; a rename is fine.
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(saved.profiles[0].id.clone()),
+        )
+        .await
+        .unwrap();
+    let mut moved = saved.profiles.clone();
+    moved[0].config_dir = "/p/elsewhere".into();
+    let error = rows(moved).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Profile Work is used by threads; add a new profile for another folder."
+    );
+    let mut renamed = saved.profiles.clone();
+    renamed[0].label = "Office".into();
+    assert_eq!(rows(renamed).unwrap().profiles[0].label, "Office");
 }
 
 // Fails if a profile switch drops the context (the new session gets no preamble), keeps the old
@@ -4964,6 +5002,7 @@ async fn profile_switch_sends_the_preamble_first_under_the_new_profile_and_keeps
                     },
                     dirs: dirs.clone(),
                     supports: true,
+                    version_note: None,
                 }),
             }],
         },
@@ -5033,4 +5072,135 @@ async fn profile_switch_sends_the_preamble_first_under_the_new_profile_and_keeps
         home,
         "the switch is remembered as the project's last profile"
     );
+}
+
+// Fails if a thread that leaves an agent and comes back (a hand-off round trip) lands on the
+// default or last-used profile instead of the profile it ran under before.
+#[tokio::test]
+async fn profile_round_trip_through_another_agent_returns_to_the_threads_profile() {
+    let w = world();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let scripted = |supports| {
+        Arc::new(ProfileProbe {
+            inner: DraftAgent {
+                events: reply("ok"),
+                hang: false,
+                log: Arc::new(DraftLog::default()),
+            },
+            dirs: Arc::default(),
+            supports,
+            version_note: None,
+        })
+    };
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![
+                Registration {
+                    id: AgentId::ClaudeCode,
+                    label: "Claude Code",
+                    adapter: scripted(true),
+                },
+                Registration {
+                    id: AgentId::QwenCode,
+                    label: "Qwen Code",
+                    adapter: scripted(false),
+                },
+            ],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let saved = engine
+        .save_agent_profiles(
+            &AgentId::ClaudeCode,
+            vec![profile("Work", "/p/work"), profile("Home", "/p/home")],
+            Some(
+                // The default differs from the thread's own profile.
+                String::new(),
+            ),
+        )
+        .unwrap();
+    let work = saved.profiles[0].id.clone();
+    let thread = engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(work.clone()),
+        )
+        .await
+        .unwrap()
+        .id;
+    engine.send_message(&thread, say("go")).await.unwrap();
+    until(&mut rx, is_end).await;
+    // Another thread moves the project's "last used" to the default login.
+    engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(String::new()),
+        )
+        .await
+        .unwrap();
+
+    engine
+        .start_handoff(&thread, AgentId::QwenCode, "to qwen".into())
+        .await
+        .unwrap();
+    until(&mut rx, is_end).await;
+    let back = engine
+        .start_handoff(&thread, AgentId::ClaudeCode, "back".into())
+        .await
+        .unwrap();
+    until(&mut rx, is_end).await;
+    assert_eq!(back.profile.unwrap().id, work);
+}
+
+// Fails if a profile folder typed by the user can reach the exported diagnostics (here through an
+// agent's version text, outside the generic home and project redactions).
+#[tokio::test]
+async fn profile_folder_never_appears_in_the_diagnostics_export() {
+    let w = world();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![Registration {
+                id: AgentId::ClaudeCode,
+                label: "Claude Code",
+                adapter: Arc::new(ProfileProbe {
+                    inner: DraftAgent {
+                        events: reply("ok"),
+                        hang: false,
+                        log: Arc::new(DraftLog::default()),
+                    },
+                    dirs: Arc::default(),
+                    supports: true,
+                    version_note: Some("2.0 config /vol/secret-profile-folder/claude".into()),
+                }),
+            }],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    // The note is only visible to the report while the agent reports it; save needs `supports`.
+    engine
+        .save_agent_profiles(
+            &AgentId::ClaudeCode,
+            vec![profile("Work", "/vol/secret-profile-folder")],
+            None,
+        )
+        .unwrap();
+    let report = engine.diagnostics_preview().await.unwrap();
+    assert!(!report.contains("secret-profile-folder"), "{report}");
+    assert!(report.contains("unsupported version"), "{report}");
 }

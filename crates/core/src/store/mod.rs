@@ -780,6 +780,33 @@ impl Store {
         Ok(())
     }
 
+    /// The profile of the thread's most recent session of `agent`: `None` if it never
+    /// used the agent, `Some(None)` if that session ran under the default login.
+    pub fn last_profile_of_agent(
+        &self,
+        thread: &ThreadId,
+        agent: &AgentId,
+    ) -> Result<Option<Option<String>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT profile_id FROM agent_sessions WHERE thread_id = ?1 AND agent_id = ?2
+                 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                params![thread.0, to_text(agent)?],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?)
+    }
+
+    /// Whether any session of `agent` ran under `profile_id`.
+    pub fn profile_in_use(&self, agent: &AgentId, profile_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent_sessions WHERE agent_id = ?1 AND profile_id = ?2)",
+            params![to_text(agent)?, profile_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The thread's newest agent session.
     pub fn latest_agent_session(&self, thread: &ThreadId) -> Result<Option<AgentSession>> {
         let row: Option<SessionRow> = self
