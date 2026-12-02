@@ -33,7 +33,7 @@ export function createTauriIpc(): Ipc {
     turnDiffFile: (threadId, turnId, fileId) => invoke("turn_diff_file", { threadId, turnId, fileId }),
     archiveThread: (threadId) => invoke("archive_thread", { threadId }),
     restoreThread: (threadId) => invoke("restore_thread", { threadId }),
-    cleanupPath: (threadId) => invoke("cleanup_path", { threadId }),
+    cleanupState: (threadId) => invoke("cleanup_state", { threadId }),
     removeThreadWorktree: (threadId, discard) => invoke("remove_thread_worktree", { threadId, discard }),
     deleteThreadBranch: (threadId, discard) => invoke("delete_thread_branch", { threadId, discard }),
     stagedReview: (threadId) => invoke("staged_review", { threadId }),

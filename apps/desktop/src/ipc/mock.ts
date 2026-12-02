@@ -1,9 +1,14 @@
 import type { AgentEvent, ApprovalDecision } from "@hearth/protocol";
 import type {
   AgentProfiles,
+  DiffFile,
+  DiffRow,
+  FileDiff,
   Ipc,
   ModelChoice,
   Project,
+  PushReview,
+  StagedReview,
   ThreadEventPayload,
   ThreadSnapshot,
   ThreadSummary,
@@ -13,6 +18,8 @@ import type {
 type Options = {
   /** Runs `step` later. Default: a short real timer; tests pass a manual queue. */
   schedule?: (step: () => void) => void;
+  /** Seeds a fuller demo (agents, profiles, a git project, a worktree thread, diffs, ship, usage) for the browser preview and UI checks. */
+  demo?: boolean;
 };
 
 const REPLY =
@@ -71,7 +78,8 @@ function scriptedTurn(): { before: AgentEvent[]; after: (d: ApprovalDecision) =>
 /** In-memory backend for `pnpm dev` in a browser and for tests. */
 export function createMockIpc(options: Options = {}): Ipc {
   const schedule = options.schedule ?? ((step) => void setTimeout(step, 15));
-  let nextId = 1;
+  // The demo seeds th1-th3; its new ids start past them so a created thread never opens a seeded one.
+  let nextId = options.demo ? 100 : 1;
   const id = (prefix: string) => `${prefix}${nextId++}`;
 
   const projects: Project[] = [{ id: "p1", name: "demo", path: "/work/demo" }];
@@ -132,7 +140,7 @@ export function createMockIpc(options: Options = {}): Ipc {
     return models.map((id) => ({ id, label: id, resolvedId: null }));
   }
 
-  return {
+  const ipc: Ipc = {
     async listAgents() {
       return [{ id: "qwen-code", label: "Qwen Code", status: { kind: "ready" }, remembersApprovals: true, supportsProfiles: false }];
     },
@@ -162,7 +170,7 @@ export function createMockIpc(options: Options = {}): Ipc {
     },
     listThreads: async (projectId) => threads.filter((t) => t.projectId === projectId),
     worktreeInfo: async () => ({ isGit: false, base: null, reason: null }),
-    cleanupPath: async () => null,
+    cleanupState: async () => null,
     removeThreadWorktree: async () => { throw new Error("This thread has no worktree."); },
     deleteThreadBranch: async () => { throw new Error("This thread has no worktree."); },
     async createThread(projectId, agent, _base, _parent, profileId) {
@@ -354,6 +362,218 @@ export function createMockIpc(options: Options = {}): Ipc {
     onThreadEvent(handler) {
       listeners.add(handler);
       return () => void listeners.delete(handler);
+    },
+  };
+  if (!options.demo) return ipc;
+  return { ...ipc, ...demoLayer({ ipc, projects, threads, turns, profileStore, id }) };
+}
+
+const bytes = (text: string): number[] => Array.from(new TextEncoder().encode(text));
+
+type Spec = ["c" | "d" | "a", string];
+
+/** Rows and split rows for one hunk; line numbers count up from the given starts. */
+function hunk(header: string, oldStart: number, newStart: number, specs: Spec[]): FileDiff["hunks"][number] {
+  let o = oldStart;
+  let n = newStart;
+  const rows: DiffRow[] = specs.map(([k, text]) =>
+    k === "c" ? { kind: "context", text, oldLine: o++, newLine: n++ }
+    : k === "d" ? { kind: "delete", text, oldLine: o++, newLine: null }
+    : { kind: "add", text, oldLine: null, newLine: n++ },
+  );
+  const splitRows: FileDiff["hunks"][number]["splitRows"] = [];
+  for (let i = 0; i < rows.length; ) {
+    if (rows[i]?.kind === "context") {
+      splitRows.push({ left: i, right: i, notice: null });
+      i++;
+      continue;
+    }
+    const dels: number[] = [];
+    const adds: number[] = [];
+    while (rows[i]?.kind === "delete") dels.push(i++);
+    while (rows[i]?.kind === "add") adds.push(i++);
+    for (let j = 0; j < Math.max(dels.length, adds.length); j++) splitRows.push({ left: dels[j] ?? null, right: adds[j] ?? null, notice: null });
+  }
+  return { header, rows, splitRows };
+}
+
+const DEMO_FILES: DiffFile[] = [
+  { id: "f1", path: "src/sync/job.rs", oldPath: null, status: "modify" },
+  { id: "f2", path: "src/sync/backoff.rs", oldPath: null, status: "add" },
+  { id: "f3", path: "src/sync/legacy_retry.rs", oldPath: null, status: "delete" },
+  { id: "f4", path: "src/sync/config.rs", oldPath: "src/sync/settings.rs", status: "rename" },
+  { id: "f5", path: "assets/sync-diagram.png", oldPath: null, status: "modify" },
+];
+
+const DEMO_DIFFS = new Map<string, FileDiff>([
+  ["f1", { binary: false, hunks: [hunk("@@ -10,6 +10,9 @@ impl SyncJob", 10, 10, [
+    ["c", "    pub fn run(&mut self) -> Result<()> {"],
+    ["d", "        self.push_once()?;"],
+    ["a", "        for attempt in 0..self.config.max_attempts {"],
+    ["a", "            if self.push_once().is_ok() { break; }"],
+    ["a", "            sleep(backoff(attempt));"],
+    ["a", "        }"],
+    ["c", "        Ok(())"],
+    ["c", "    }"],
+  ])] }],
+  ["f2", { binary: false, hunks: [hunk("@@ -0,0 +1,5 @@", 1, 1, [
+    ["a", "use std::time::Duration;"],
+    ["a", ""],
+    ["a", "pub fn backoff(attempt: u32) -> Duration {"],
+    ["a", "    Duration::from_millis(100 * 2u64.pow(attempt))"],
+    ["a", "}"],
+  ])] }],
+  ["f3", { binary: false, hunks: [hunk("@@ -1,4 +0,0 @@", 1, 1, [
+    ["d", "// Retries once, then gives up."],
+    ["d", "pub fn retry_once<T>(f: impl Fn() -> Result<T>) -> Result<T> {"],
+    ["d", "    f().or_else(|_| f())"],
+    ["d", "}"],
+  ])] }],
+  ["f4", { binary: false, hunks: [hunk("@@ -3,4 +3,4 @@", 3, 3, [
+    ["c", "pub struct Config {"],
+    ["d", "    pub retries: u32,"],
+    ["a", "    pub max_attempts: u32,"],
+    ["c", "    pub endpoint: String,"],
+    ["c", "}"],
+  ])] }],
+  ["f5", { binary: true, hunks: [] }],
+]);
+
+const DEMO_STAGED: StagedReview["files"] = [
+  { status: "M", path: bytes("src/sync/job.rs") },
+  { status: "A", path: bytes("src/sync/backoff.rs") },
+];
+
+type Worktree = { worktree: boolean; branch: string; branchLive: boolean; staged: StagedReview["files"]; push: PushReview | null; pushed: boolean };
+
+type DemoDeps = {
+  ipc: Ipc;
+  projects: Project[];
+  threads: ThreadSummary[];
+  turns: Map<string, TurnSnapshot[]>;
+  profileStore: Map<string, AgentProfiles>;
+  id: (prefix: string) => string;
+};
+
+/** The demo seed: overrides on top of the plain mock, in memory only. */
+function demoLayer({ ipc, projects, threads, turns, profileStore, id }: DemoDeps): Partial<Ipc> {
+  projects.push({ id: "p2", name: "notes", path: "/work/notes" });
+  profileStore.set("claude-code", {
+    profiles: [
+      { id: "prof-work", label: "Work", configDir: "~/.claude-work" },
+      { id: "prof-personal", label: "Personal", configDir: "~/.claude-personal" },
+    ],
+    defaultProfile: "prof-work",
+  });
+  const seeded: ThreadSummary = { id: "th3", projectId: "p1", title: "Add retry with backoff to sync", agent: "qwen-code", model: "qwen3-coder", branch: "hearth/th3", archived: false };
+  threads.push(seeded);
+  turns.set("th3", [
+    {
+      turnId: "turn-wt",
+      agent: "qwen-code",
+      model: "qwen3-coder",
+      input: { kind: "text", text: "Retry the sync push with exponential backoff." },
+      events: [
+        { kind: "file.edit", toolCallId: "e1", path: "src/sync/job.rs", editKind: "modify" },
+        { kind: "file.edit", toolCallId: "e2", path: "src/sync/backoff.rs", editKind: "create" },
+        { kind: "text.delta", text: "The push now retries with exponential backoff." },
+        { kind: "turn.end", stopReason: "endTurn" },
+      ],
+      approvals: [],
+    },
+  ]);
+  const state = new Map<string, Worktree>([
+    ["th3", { worktree: true, branch: "hearth/th3", branchLive: true, staged: [...DEMO_STAGED], push: null, pushed: false }],
+  ]);
+  const stat = { files: DEMO_FILES.length, added: 10, deleted: 8 };
+  const noWorktree = () => new Error("This thread has no worktree.");
+  const live = (threadId: string) => state.get(threadId);
+  const hasDiff = (threadId: string) => live(threadId)?.worktree === true;
+  const head = "a1b2c3d";
+
+  return {
+    async listAgents() {
+      return [
+        ...(await ipc.listAgents()),
+        { id: "claude-code", label: "Claude Code", status: { kind: "ready" }, remembersApprovals: true, supportsProfiles: true },
+        { id: "other-agent", label: "Other agent", status: { kind: "missing" }, remembersApprovals: false, supportsProfiles: false },
+      ];
+    },
+    usageSummary: async () => [
+      { agent: "claude-code", model: "opus", turns: 14, inputTokens: 182_400, outputTokens: 24_100, cacheReadTokens: 640_000, cacheWriteTokens: 58_000 },
+      { agent: "claude-code", model: "sonnet", turns: 31, inputTokens: 96_300, outputTokens: 18_700, cacheReadTokens: 410_000, cacheWriteTokens: 33_500 },
+      { agent: "qwen-code", model: "qwen3-coder", turns: 9, inputTokens: 41_200, outputTokens: 9_800, cacheReadTokens: 12_000, cacheWriteTokens: 0 },
+    ],
+    worktreeInfo: async (projectId) =>
+      projectId === "p2" ? { isGit: false, base: null, reason: "This folder is not a git repository." } : { isGit: true, base: "main", reason: null },
+    async createThread(projectId, agent, base, parent, profileId) {
+      const thread = await ipc.createThread(projectId, agent, base, parent, profileId);
+      if (base === null) return thread;
+      thread.branch = `hearth/${thread.id}`;
+      state.set(thread.id, { worktree: true, branch: thread.branch, branchLive: true, staged: [...DEMO_STAGED], push: null, pushed: false });
+      return thread;
+    },
+    reviewTurns: async (threadId) => (await ipc.reviewTurns(threadId)).map((t) => ({ ...t, available: threadId === "th3" })),
+    worktreeDiffStat: async (threadId) => (hasDiff(threadId) ? stat : ipc.worktreeDiffStat(threadId)),
+    worktreeDiffFiles: async (threadId, reviewId) => (threadId === "th3" ? { id: reviewId, files: DEMO_FILES } : null),
+    worktreeDiffFile: async (threadId, _reviewId, fileId) => (threadId === "th3" ? (DEMO_DIFFS.get(fileId) ?? null) : null),
+    turnDiffFiles: async (threadId) => (threadId === "th3" ? DEMO_FILES : null),
+    turnDiffFile: async (threadId, _turnId, fileId) => (threadId === "th3" ? (DEMO_DIFFS.get(fileId) ?? null) : null),
+    cleanupState: async (threadId) => {
+      const wt = live(threadId);
+      return wt ? { path: `/work/demo-worktrees/${threadId}`, worktreeRemoved: !wt.worktree, branchDeleted: !wt.branchLive } : null;
+    },
+    async removeThreadWorktree(threadId, discard) {
+      const wt = live(threadId);
+      if (!wt?.worktree) throw noWorktree();
+      if (!discard) return { kind: "needsConfirm", files: ["src/sync/job.rs", "src/sync/backoff.rs", "target/debug/.fingerprint"], more: 0, hidden: 1 };
+      wt.worktree = false;
+      const index = threads.findIndex((t) => t.id === threadId);
+      const thread = threads[index];
+      if (thread) threads[index] = { ...thread, branch: null };
+      return { kind: "done" };
+    },
+    async deleteThreadBranch(threadId, discard) {
+      const wt = live(threadId);
+      if (!wt?.branchLive) throw noWorktree();
+      if (wt.worktree) throw new Error("No successful worktree removal was recorded.");
+      if (!discard) return { kind: "needsConfirm", unmergedCommits: 2, tip: head };
+      wt.branchLive = false;
+      return { kind: "done", tip: head };
+    },
+    async stagedReview(threadId) {
+      const wt = live(threadId);
+      if (!wt) return ipc.stagedReview(threadId);
+      return { branch: wt.branch, head: wt.push?.commit ?? head, files: [...wt.staged], stagedIdentity: bytes(wt.staged.map((f) => f.status).join("")) };
+    },
+    async commitStaged(threadId, review, message) {
+      const wt = live(threadId);
+      if (!wt || wt.staged.length === 0 || review.files.length === 0) return ipc.commitStaged(threadId, review, message);
+      const commit = id("c");
+      // th3 shows the hook-changed path (review before push); other worktree threads commit plainly.
+      const hooksChanged = threadId === "th3";
+      wt.push = hooksChanged ? { commit, files: wt.staged } : null;
+      wt.staged = [];
+      return { branch: wt.branch, id: commit, hooksChanged };
+    },
+    async pendingPushReview(threadId) {
+      return live(threadId)?.push ?? null;
+    },
+    async confirmPushReview(threadId) {
+      const wt = live(threadId);
+      if (wt) wt.push = null;
+    },
+    async pushBranch(threadId) {
+      const wt = live(threadId);
+      if (!wt) return ipc.pushBranch(threadId);
+      wt.pushed = true;
+      return { remote: "origin", branch: wt.branch, head };
+    },
+    async prDraft(threadId) {
+      return live(threadId) ? { title: "feat(sync): retry the push with backoff", body: "Retries the sync push with exponential backoff and removes the one-shot retry helper." } : ipc.prDraft(threadId);
+    },
+    async openPr(threadId, title, body) {
+      return live(threadId) ? { url: "https://example.invalid/pr/1", created: true } : ipc.openPr(threadId, title, body);
     },
   };
 }

@@ -228,6 +228,15 @@ pub struct PullRequest {
     pub created: bool,
 }
 
+/// How far an archived thread's cleanup has got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupState {
+    pub path: String,
+    pub worktree_removed: bool,
+    pub branch_deleted: bool,
+}
+
 /// Result of removing a thread's worktree. `NeedsConfirm` means nothing was removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(

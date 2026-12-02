@@ -3,6 +3,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
   CommitResult,
   DeleteBranchOutcome,
+  CleanupState,
   RemoveWorktreeOutcome,
   DiffStat,
   PrDraft,
@@ -70,6 +71,7 @@ export type AppState = {
   /** Recounts the thread's changes; one request at a time per thread, and a result older than a newer request is dropped. */
   refreshDiffStat(threadId: string): Promise<void>;
   init(): Promise<void>;
+  /** Resolves when added; rejects with the reason (missing folder, already added). */
   addProject(path: string): Promise<void>;
   projectRemovalSummary: Ipc["projectRemovalSummary"];
   /** Removes the project from Hearth and drops it, its threads and their transcripts from the sidebar. Throws on refusal. */
@@ -79,7 +81,7 @@ export type AppState = {
   createThread(projectId: string, agent: AgentId, base: string | null, parent?: string | null, profileId?: string): Promise<string | null>;
   selectThread(threadId: string): Promise<void>;
   setArchived(threadId: string, archived: boolean): Promise<void>;
-  cleanupPath(threadId: string): Promise<string | null>;
+  cleanupState(threadId: string): Promise<CleanupState | null>;
   removeThreadWorktree(threadId: string, discard: boolean): Promise<RemoveWorktreeOutcome>;
   deleteThreadBranch(threadId: string, discard: boolean): Promise<DeleteBranchOutcome>;
   stagedReview(threadId: string): Promise<StagedReview>;
@@ -180,6 +182,26 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
               const ids = new Set(have.map((t) => t.id));
               return [p.id, [...have, ...(lists[i] ?? []).filter((t) => !ids.has(t.id))]];
             }),
+          ),
+        }));
+      } catch (e) {
+        fail(e);
+      }
+    };
+
+    // After profiles are saved the engine may report a thread's profile as
+    // renamed or removed; take only that field so other local changes stay.
+    const refreshThreadProfiles = async () => {
+      try {
+        const projects = get().projects;
+        const lists = await Promise.all(projects.map((p) => ipc.listThreads(p.id)));
+        const fresh = new Map(lists.flat().map((t) => [t.id, t.profile]));
+        set((s) => ({
+          threads: Object.fromEntries(
+            Object.entries(s.threads).map(([pid, ts]) => [
+              pid,
+              ts.map((t) => (fresh.has(t.id) ? { ...t, profile: fresh.get(t.id) ?? null } : t)),
+            ]),
           ),
         }));
       } catch (e) {
@@ -297,15 +319,12 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
         await detection;
       },
       async addProject(path) {
-        try {
-          const project = await ipc.addProject(path);
-          set((s) => ({
-            projects: [...s.projects, project],
-            threads: { ...s.threads, [project.id]: [] },
-          }));
-        } catch (e) {
-          fail(e);
-        }
+        const project = await ipc.addProject(path);
+        if (get().projects.some((p) => p.id === project.id)) throw new Error(`${project.name} is already in Hearth.`);
+        set((s) => ({
+          projects: [...s.projects, project],
+          threads: { ...s.threads, [project.id]: [] },
+        }));
       },
       projectRemovalSummary: (projectId) => ipc.projectRemovalSummary(projectId),
       async removeProject(projectId) {
@@ -346,10 +365,14 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       turnDiffFile: (threadId, turnId, fileId) => ipc.turnDiffFile(threadId, turnId, fileId),
       draftHandoff: (threadId, target) => ipc.draftHandoff(threadId, target),
       agentProfiles: (agent) => ipc.agentProfiles(agent),
-      saveAgentProfiles: (agent, profiles, defaultProfile) => ipc.saveAgentProfiles(agent, profiles, defaultProfile),
+      saveAgentProfiles: async (agent, profiles, defaultProfile) => {
+        const saved = await ipc.saveAgentProfiles(agent, profiles, defaultProfile);
+        await refreshThreadProfiles();
+        return saved;
+      },
       draftProfileSwitch: (threadId, profileId) => ipc.draftProfileSwitch(threadId, profileId),
       worktreeInfo: (projectId) => ipc.worktreeInfo(projectId),
-      cleanupPath: (threadId) => ipc.cleanupPath(threadId),
+      cleanupState: (threadId) => ipc.cleanupState(threadId),
       removeThreadWorktree: (threadId, discard) => ipc.removeThreadWorktree(threadId, discard),
       deleteThreadBranch: (threadId, discard) => ipc.deleteThreadBranch(threadId, discard),
       stagedReview: (threadId) => ipc.stagedReview(threadId),

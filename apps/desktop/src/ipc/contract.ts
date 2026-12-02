@@ -149,6 +149,12 @@ export interface DataSummary {
   worktrees: string[];
 }
 
+export interface CleanupState {
+  path: string;
+  worktreeRemoved: boolean;
+  branchDeleted: boolean;
+}
+
 export type RemoveWorktreeOutcome =
   | { kind: "done" }
   | { kind: "needsConfirm"; files: string[]; more: number; hidden: number };
@@ -188,7 +194,8 @@ export interface Ipc {
   turnDiffFile(threadId: ThreadId, turnId: TurnId, fileId: string): Promise<FileDiff | null>;
   archiveThread(threadId: ThreadId): Promise<ThreadSummary>;
   restoreThread(threadId: ThreadId): Promise<ThreadSummary>;
-  cleanupPath(threadId: ThreadId): Promise<string | null>;
+  /** What cleanup has already done; null when the thread never had a worktree. */
+  cleanupState(threadId: ThreadId): Promise<CleanupState | null>;
   /** Without `discard`, a worktree with uncommitted or ignored files is not removed and `needsConfirm` lists them. */
   removeThreadWorktree(threadId: ThreadId, discard: boolean): Promise<RemoveWorktreeOutcome>;
   /** Without `discard`, a branch with unmerged commits is not deleted and `needsConfirm` counts them. */

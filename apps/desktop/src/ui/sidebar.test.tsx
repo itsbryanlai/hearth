@@ -97,3 +97,31 @@ test("the usage dialog reloads rows on reopen", async () => {
   expect(await screen.findByText("2.5M")).toBeTruthy();
   expect(usageSummary).toHaveBeenCalledTimes(2);
 });
+
+async function openAddDialog() {
+  fireEvent.click(await screen.findByRole("button", { name: "Add project" }));
+  return screen.getByLabelText("Project path") as HTMLInputElement;
+}
+
+// Fails if a refused add closes the dialog and loses the typed path.
+test("a failing add keeps the dialog open with the path and the message", async () => {
+  harness({ addProject: async (path) => { throw new Error(`No folder at ${path}.`); } });
+  const input = await openAddDialog();
+  fireEvent.change(input, { target: { value: "/nope" } });
+  fireEvent.submit(input.closest("form")!);
+  expect((await screen.findByRole("alert")).textContent).toBe("No folder at /nope.");
+  expect((screen.getByLabelText("Project path") as HTMLInputElement).value).toBe("/nope");
+});
+
+// Fails if adding a path already in Hearth appends a second sidebar row.
+test("adding a folder already in Hearth says so and keeps one row", async () => {
+  const base = createMockIpc();
+  const existing = (await base.listProjects())[0]!;
+  harness({ addProject: async () => existing });
+  await vi.waitFor(() => expect(screen.queryAllByText(existing.name).length).toBe(1));
+  const input = await openAddDialog();
+  fireEvent.change(input, { target: { value: existing.path } });
+  fireEvent.submit(input.closest("form")!);
+  expect((await screen.findByRole("alert")).textContent).toBe(`${existing.name} is already in Hearth.`);
+  expect(screen.queryAllByText(existing.name).length).toBe(1);
+});

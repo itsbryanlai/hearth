@@ -370,6 +370,16 @@ async fn add_project_refuses_a_protected_folder() {
     assert!(engine.list_projects().unwrap().is_empty());
 }
 
+// Fails if a missing path is reported with the raw io text instead of "No folder at".
+#[tokio::test]
+async fn add_project_refuses_a_missing_path_in_plain_words() {
+    let w = world();
+    let (engine, _rx) = engine(&w, fixture("acp-cancel.jsonl"));
+    let missing = w.home.join("nope");
+    let err = engine.add_project(missing.to_str().unwrap()).unwrap_err();
+    assert_eq!(err.0, format!("No folder at {}.", missing.display()));
+}
+
 // Fails if a turn cut off by quitting stays open after reopening (the UI would
 // refuse new messages), or if sending again does not work.
 #[tokio::test]
@@ -1856,6 +1866,28 @@ async fn clean_archive_cleanup_preserves_source_and_history_until_explicit_branc
         )
         .is_empty()
     );
+}
+
+// Fails if cleanup_state does not read the removal receipt, so the dialog offers finished steps.
+#[tokio::test]
+async fn cleanup_state_tracks_worktree_removal_then_branch_deletion() {
+    let w = world();
+    init_git(&w);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let thread = engine
+        .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
+        .await
+        .unwrap();
+    engine.archive_thread(&thread.id).await.unwrap();
+    let state = engine.cleanup_state(&thread.id).unwrap().unwrap();
+    assert!(!state.worktree_removed && !state.branch_deleted);
+    engine.remove_thread_worktree(&thread.id, false).unwrap();
+    let state = engine.cleanup_state(&thread.id).unwrap().unwrap();
+    assert!(state.worktree_removed && !state.branch_deleted);
+    engine.delete_thread_branch(&thread.id, false).unwrap();
+    let state = engine.cleanup_state(&thread.id).unwrap().unwrap();
+    assert!(state.worktree_removed && state.branch_deleted);
 }
 
 // Fails if a worktree holding uncommitted work is removed without discard, or discard keeps it.
