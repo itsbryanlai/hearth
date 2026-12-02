@@ -85,6 +85,7 @@ impl PrivateGit {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::git::disable_repo_fsmonitor(&mut cmd);
         if let Some(alternate) = &self.alternate {
             cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternate);
         }

@@ -148,6 +148,17 @@ fn resolve_program(
     }
 }
 
+/// Switches off a repo-configured fsmonitor program for this command and any git it
+/// starts (`gh` does): the repo config is writable by the agent, and git would run
+/// the program on status, diff and add. Environment config outranks repo config
+/// (git 2.31 or newer).
+pub fn disable_repo_fsmonitor(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_0", "false")
+}
+
 fn local_command(cwd: &Path, home: &Path) -> Command {
     let mut command = Command::new(program());
     command
@@ -156,7 +167,10 @@ fn local_command(cwd: &Path, home: &Path) -> Command {
         .env("HOME", home)
         .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-C")
-        .arg(cwd);
+        .arg(cwd)
+        // Works on every git; the env form below needs git 2.31 or newer.
+        .args(["-c", "core.fsmonitor=false"]);
+    disable_repo_fsmonitor(&mut command);
     command
 }
 
@@ -207,14 +221,7 @@ fn refuse_operation_in_progress(cwd: &Path, home: &Path) -> Result<(), String> {
 /// is switched off: the repo config is writable by the agent.
 pub fn current_branch_command(cwd: &Path, home: &Path) -> Command {
     let mut command = local_command(cwd, home);
-    command.args([
-        "-c",
-        "core.fsmonitor=false",
-        "symbolic-ref",
-        "--quiet",
-        "--short",
-        "HEAD",
-    ]);
+    command.args(["symbolic-ref", "--quiet", "--short", "HEAD"]);
     command
 }
 
@@ -224,8 +231,6 @@ pub fn uncommitted_changes_command(cwd: &Path, home: &Path) -> Command {
     let mut command = local_command(cwd, home);
     command.args([
         "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
         "status",
         "--porcelain=v1",
         "-z",
@@ -430,6 +435,7 @@ pub fn network_command(program: impl AsRef<OsStr>, cwd: &Path, home: &Path) -> C
         .env("HOME", home)
         .env("GIT_TERMINAL_PROMPT", "0")
         .current_dir(cwd);
+    disable_repo_fsmonitor(&mut command);
     for name in ["USER", "SSH_AUTH_SOCK"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
