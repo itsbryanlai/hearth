@@ -15,9 +15,9 @@
     "p95": 77.3,
     "budget": 200,
     "budget_stat": "median",
-    "tolerance": 0.3,
+    "tolerance": null,
     "runner": "github-macos-15",
-    "note": "mean of two CI samples; tolerance kept until more samples exist"
+    "note": "Budget only: on identical diff code the runner's median swung 35-95 ms between runs (main and PR runs, 2026-12-02), far beyond any useful regression tolerance."
   },
   "diff.worktree_5000_lines_ms": {
     "unit": "ms",
