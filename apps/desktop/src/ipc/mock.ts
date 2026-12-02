@@ -181,7 +181,7 @@ export function createMockIpc(options: Options = {}): Ipc {
         model: agent === "qwen-code" ? "qwen3-coder" : "opus",
         branch: null,
         archived: false,
-        profile: found ? { id: found.id, label: found.label } : null,
+        profile: found ? { id: found.id, label: found.label, removed: false } : null,
       };
       if (saved) lastProfile.set(`${projectId}:${agent}`, chosen);
       threads.push(thread);
@@ -299,7 +299,7 @@ export function createMockIpc(options: Options = {}): Ipc {
       await this.draftProfileSwitch(threadId, profileId);
       const found = profileStore.get(thread.agent)?.profiles.find((p) => p.id === profileId);
       lastProfile.set(`${thread.projectId}:${thread.agent}`, found?.id ?? "");
-      const updated = { ...thread, profile: found ? { id: found.id, label: found.label } : null };
+      const updated = { ...thread, profile: found ? { id: found.id, label: found.label, removed: false } : null };
       threads[index] = updated;
       return this.sendMessage(threadId, { kind: "text", text }).then(() => updated);
     },

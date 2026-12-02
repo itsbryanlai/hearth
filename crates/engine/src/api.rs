@@ -37,6 +37,8 @@ pub struct ThreadSummary {
 pub struct ProfileRef {
     pub id: String,
     pub label: String,
+    /// True when the profile is no longer in settings; `label` is then display text only.
+    pub removed: bool,
 }
 
 /// One saved profile: a user-chosen label and the agent's config folder, kept

@@ -38,7 +38,7 @@ export type AgentProfiles = {
 };
 
 /** A thread's profile; a deleted profile reads "Removed profile". */
-export type ProfileRef = { id: string; label: string };
+export type ProfileRef = { id: string; label: string; /** True when the profile is gone from settings; the label is display text only. */ removed?: boolean };
 
 export type HandoffDraft = {
   threadId: ThreadId;
