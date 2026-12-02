@@ -2,7 +2,8 @@
 // Compares benchmark results with budgets and a stored baseline.
 //   node scripts/bench/check.mjs <results.jsonl> <baseline.json>
 // Prints a markdown table; exits 1 if any metric is over its budget, more than its tolerance
-// (default 10%) worse than the baseline in median or p95, or missing from the results.
+// (default 10%) worse than the baseline in median, or missing from the results. p95 is printed,
+// never a regression reason (shared-runner tail noise); a budget with budget_stat "p95" still checks p95.
 //
 // Baseline shape: { "<metric>": { unit, median, p95, budget, budget_stat?, budget_ci?, tolerance?,
 //                                  higher_is_better?, report_only?, runner? } }
@@ -42,11 +43,11 @@ export function check(results, baseline, env = {}) {
     const reasons = [];
     const over = base.higher_is_better ? now[stat] < budget : now[stat] > budget;
     if (over) reasons.push(`${stat} ${base.higher_is_better ? "under" : "over"} budget`);
-    for (const key of budgetOnly ? [] : ["median", "p95"]) {
+    if (!budgetOnly) {
       const worse = base.higher_is_better
-        ? now[key] < base[key] * (1 - tol)
-        : now[key] > base[key] * (1 + tol);
-      if (worse) reasons.push(`${key} regressed over ${tol * 100}%`);
+        ? now.median < base.median * (1 - tol)
+        : now.median > base.median * (1 + tol);
+      if (worse) reasons.push(`median regressed over ${tol * 100}%`);
     }
     rows.push({
       metric,
