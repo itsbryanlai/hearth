@@ -6,5 +6,5 @@ export type ThreadStatus = "idle" | "running" | "approval";
 export function threadStatus(transcript: Transcript | undefined): ThreadStatus | null {
   if (!transcript) return null;
   if (!transcript.running) return "idle";
-  return transcript.blocks.some((b) => b.kind === "approval" && b.answer === undefined) ? "approval" : "running";
+  return transcript.blocks.some((b) => b.kind === "approval" && b.answer === undefined && !b.expired) ? "approval" : "running";
 }

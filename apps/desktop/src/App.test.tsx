@@ -140,6 +140,7 @@ test("model changes keep historical labels and accept only the acknowledged sele
         { kind: "text.delta", text: "Earlier reply" },
         { kind: "turn.end", stopReason: "endTurn" },
       ],
+      approvals: [],
     }],
   });
   ipc.listThreadModels.mockResolvedValue({
@@ -292,7 +293,7 @@ test("a 10,000-event thread keeps fewer than 100 rows in the DOM", async () => {
   const events: AgentEvent[] = Array.from({ length: 10_000 }, (_, i) => ({ kind: "error", message: `e${i}` }));
   const { ipc } = fakeIpc({
     thread: THREAD,
-    turns: [{ turnId: "t1", agent: "claude-code", model: "opus", input: { kind: "text", text: "hi" }, events }],
+    turns: [{ turnId: "t1", agent: "claude-code", model: "opus", input: { kind: "text", text: "hi" }, events, approvals: [] }],
     lastSeq: events.length,
   });
   await openThread(ipc);

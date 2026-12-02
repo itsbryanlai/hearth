@@ -112,6 +112,16 @@ pub struct TurnSnapshot {
     pub model: String,
     pub input: UserInput,
     pub events: Vec<AgentEvent>,
+    /// The approvals of this turn that have an answer (the user's, or Hearth's own).
+    pub approvals: Vec<ApprovalAnswer>,
+}
+
+/// An answered approval: what the UI shows in place of the Allow / Deny buttons.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalAnswer {
+    pub approval_id: hearth_protocol::ApprovalId,
+    pub decision: hearth_protocol::ApprovalDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -133,6 +143,10 @@ pub struct ThreadEventPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub event: AgentEvent,
+    /// Set on an approval request that Hearth answered itself (its own tool, or a rule
+    /// for this thread): the UI marks the block answered without a click.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_answer: Option<ApprovalAnswer>,
 }
 
 /// Where live events go (the app turns them into `thread-event` emits).

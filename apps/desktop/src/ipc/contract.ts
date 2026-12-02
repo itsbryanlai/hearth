@@ -53,7 +53,11 @@ export type TurnSnapshot = {
   model: string;
   input: UserInput;
   events: AgentEvent[];
+  /** The approvals of this turn that have an answer (the user's, or Hearth's own). */
+  approvals: ApprovalAnswer[];
 };
+
+export type ApprovalAnswer = { approvalId: string; decision: ApprovalDecision };
 
 export type ThreadSnapshot = {
   thread: ThreadSummary;
@@ -69,6 +73,8 @@ export type ThreadEventPayload = {
   seq: number;
   model?: string;
   event: AgentEvent;
+  /** On an approval request Hearth answered itself: the block shows answered without a click. */
+  approvalAnswer?: ApprovalAnswer;
 };
 
 export const THREAD_EVENT_CHANNEL = "thread-event";

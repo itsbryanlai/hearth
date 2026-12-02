@@ -2,7 +2,7 @@ import type { AgentEvent } from "@hearth/protocol";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
-import type { Ipc, ThreadSnapshot } from "../ipc/contract";
+import type { ApprovalAnswer, Ipc, ThreadSnapshot } from "../ipc/contract";
 import { createMockIpc } from "../ipc/mock";
 import { createAppStore } from "../state/store";
 
@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 const turn = (turnId: string, text: string, events: AgentEvent[]) => ({
-  turnId, agent: "claude-code" as const, model: "opus", input: { kind: "text" as const, text }, events,
+  turnId, agent: "claude-code" as const, model: "opus", input: { kind: "text" as const, text }, events, approvals: [] as ApprovalAnswer[],
 });
 
 async function open(turns: ThreadSnapshot["turns"]) {
@@ -82,4 +82,15 @@ test("activity blocks group into runs that a text block splits", async () => {
 test("a command with a non-zero exit shows a failed tag", async () => {
   await open([turn("t1", "go", [{ kind: "command.run", toolCallId: "c", command: "make", exitCode: 2 }, END])]);
   expect(screen.getByText("exit 2").className).toContain("failed");
+});
+
+// Fails if a decided approval shows buttons again after a reload, or an approval whose turn
+// ended with no answer stays clickable.
+test.each([
+  ["decided in the snapshot", [approval, END], [{ approvalId: "a", decision: "allowOnce" as const }], /Answered · Bash · Allowed once/, 0],
+  ["unanswered in an ended turn", [approval, END], [], /No answer recorded/, 0],
+])("approval after reload: %s", async (_name, events, approvals, text, buttons) => {
+  await open([{ ...turn("t1", "go", events), approvals }]);
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(screen.queryAllByRole("button", { name: "Allow once" })).toHaveLength(buttons);
 });

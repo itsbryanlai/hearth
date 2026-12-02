@@ -23,7 +23,14 @@ export type Block =
     }
   | { id: number; kind: "fileEdit"; path: string; editKind: FileEditKind }
   | { id: number; kind: "command"; command: string; exitCode?: number }
-  | { id: number; kind: "approval"; request: ApprovalRequest; answer?: ApprovalDecision }
+  | {
+      id: number;
+      kind: "approval";
+      request: ApprovalRequest;
+      answer?: ApprovalDecision;
+      /** Its turn ended with no answer: nothing can answer it any more. */
+      expired?: boolean;
+    }
   | { id: number; kind: "error"; message: string };
 
 export type Transcript = { blocks: Block[]; nextId: number; running: boolean; lastUserIndex: number };
@@ -54,9 +61,21 @@ function findTool(t: Transcript, toolCallId: string): number {
   return -1;
 }
 
+/** Marks the unanswered approvals of the turn so far as no longer answerable. */
+function expireApprovals(t: Transcript): Transcript {
+  const from = Math.max(t.lastUserIndex, 0);
+  if (!t.blocks.slice(from).some((b) => b.kind === "approval" && b.answer === undefined && !b.expired)) return t;
+  return {
+    ...t,
+    blocks: t.blocks.map((b, i) =>
+      i >= from && b.kind === "approval" && b.answer === undefined ? { ...b, expired: true } : b,
+    ),
+  };
+}
+
 export function addUserMessage(t: Transcript, text: string, replyModel = ""): Transcript {
   return {
-    ...append(t, (id) => ({ id, kind: "user", text, replyModel })),
+    ...append(expireApprovals(t), (id) => ({ id, kind: "user", text, replyModel })),
     running: true,
     lastUserIndex: t.blocks.length,
   };
@@ -114,7 +133,7 @@ export function applyEvent(t: Transcript, event: AgentEvent): Transcript {
     case "error":
       return append(t, (id) => ({ id, kind: "error", message: event.message }));
     case "turn.end":
-      return { ...t, running: false };
+      return { ...expireApprovals(t), running: false };
     case "usage":
       return t;
   }
@@ -126,6 +145,7 @@ export function transcriptFromTurns(turns: TurnSnapshot[]): Transcript {
     t = addUserMessage(t, turn.input.text, turn.model);
     // A turn without a turn.end is still running (or was interrupted); the live events decide.
     for (const event of turn.events) t = applyEvent(t, event);
+    for (const a of turn.approvals) t = answerApprovalBlock(t, a.approvalId, a.decision);
   }
   return t;
 }
