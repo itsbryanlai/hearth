@@ -11,7 +11,7 @@
 .panel-note { margin: 0; padding: 12px 14px; color: var(--muted); }
 .turns { flex: none; display: flex; gap: 6px; overflow-x: auto; padding: 10px 14px; }
 .turn-chip { flex: none; max-width: 200px; height: 26px; padding: 0 10px; border: 0; border-radius: 13px; background: var(--sunken); color: var(--muted); font-size: 12px; box-shadow: 0 0 0 1px var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.turn-chip:hover:not(:disabled) { color: var(--fg); background: var(--sand); }
+.turn-chip:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--fg); background: var(--sand); }
 .turn-chip[aria-pressed="true"] { background: var(--strong-bg); color: var(--strong-fg); box-shadow: none; }
 .turn-chip:disabled { opacity: .5; cursor: default; }
 .changes-body { flex: 1; min-height: 0; display: flex; }

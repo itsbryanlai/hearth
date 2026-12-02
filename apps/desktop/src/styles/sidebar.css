@@ -45,7 +45,7 @@
 .dlg-field input { width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--fg); font-size: 13px; }
 .dlg-opts { display: grid; gap: 8px; }
 .dlg-opt { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--bg); box-shadow: 0 0 0 1px var(--border); text-align: left; }
-.dlg-opt:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--ring); }
+.dlg-opt:hover:not(:disabled):not([aria-checked="true"]) { box-shadow: 0 0 0 1px var(--ring); }
 .dlg-opt[aria-checked="true"] { box-shadow: 0 0 0 2px var(--fg); }
 .dlg-opt:disabled { opacity: .5; cursor: default; }
 .dlg-opt b { display: block; font-weight: 500; }
