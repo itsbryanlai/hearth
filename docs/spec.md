@@ -114,6 +114,8 @@ interface Session {
 }
 ```
 
+An adapter may support **profiles**: the user names several logins of the same agent (Claude Code: one config folder each, passed as `CLAUDE_CONFIG_DIR`). A session runs under one profile, chosen per thread (default: the project's last profile, else the global default) and kept for its resume. Only the adapter knows how a profile reaches its CLI.
+
 `AgentEvent` is Hearth's own normalized union: `text.delta`, `reasoning.delta`, `tool.start`, `tool.output`, `tool.end`, `file.edit`, `command.run`, `approval.request`, `usage`, `turn.end`, `error`. Hearth keeps the raw event's shape (field names and types, no values) alongside for debugging; values are never stored, so account identifiers in agent events never reach disk.
 
 - **Qwen Code adapter**: spawns `qwen --acp` from the Rust core, speaks ACP (JSON-RPC over stdio), and maps `session/update` notifications and `session/request_permission` requests to `AgentEvent` (ADR 0002). Client rules: never call `authenticate`; send the no-persist flag on `session/set_model`; answer permissions one-shot (any "always allow" lives in Hearth's own store); set `QWEN_USAGE_STATISTICS_ENABLED=false`, `QWEN_TELEMETRY_ENABLED=false`, `QWEN_CODE_MODELS_DEV_REFRESH=off` and `QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true` on every spawn.
@@ -122,6 +124,7 @@ interface Session {
 ### 4.4 Model switching and hand-off
 
 - **Same agent, different model**: call `setModel` if supported. Otherwise resume the same agent session with the new model. Context is preserved natively.
+- **Same agent, different profile**: a new session under the other profile, seeded with the same editable preamble as a hand-off. The old session is dropped, never silently swapped.
 - **Different agent** (e.g. Claude to Qwen Code): Hearth opens a new session for the target agent in the **same working directory/worktree**, so files carry over. It seeds the session with a **hand-off preamble** built locally from the Hearth transcript:
   - the original goal, and the user's latest instruction
   - a condensed transcript (user messages in full, agent messages summarized to key decisions, file paths touched, and commands run with exit codes)
@@ -196,7 +199,7 @@ docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
 
 1. **No telemetry, analytics, crash reporting, or "usage pings"**: no code for them exists in the codebase.
 2. **Hearth itself makes no network requests** in v1. Network traffic comes only from the tools you already trust and run: `claude`, `qwen`, `git`, `gh`, and links you click open in your browser.
-3. **No accounts, no identifiers.** No install ID, device ID, or fingerprint is generated.
+3. **No accounts, no identifiers.** No install ID, device ID, or fingerprint is generated. An agent profile is a local label and a folder path chosen by the user; no account, email or organisation is read or stored, and Hearth never opens the profile's folder.
 4. **Never reads agent credentials or config** (`~/.claude*`, `~/.qwen/*`, `~/.codex/*`, keychain items, `gh` tokens).
 5. **All data is local** and deletable: one folder, plus "Delete all Hearth data" in Settings. That action deletes the Hearth data folder only; project folders and worktrees are left in place and listed so the user can remove them.
 6. **Diagnostics are manual.** "Export diagnostics" writes a local, redacted file and shows its contents before you save it. Hearth never uploads it.
@@ -261,7 +264,7 @@ docs/                  ADRs, CONTEXT.md (PRIVACY.md lives at the repo root)
 ```
 projects(id, path, name, created_at)
 threads(id, project_id, title, cwd, worktree_path?, branch?, base_ref?, status, created_at, archived_at?)
-agent_sessions(id, thread_id, agent_id, model, permission_mode, external_session_id?, started_at, ended_at?)
+agent_sessions(id, thread_id, agent_id, model, permission_mode, external_session_id?, profile_id?, started_at, ended_at?)
 turns(id, thread_id, seq, agent_session_id, role, created_at, tree_snapshot?)
 events(id, turn_id, seq, kind, payload_json, raw_json?)       -- normalized + raw shape (no values)
 approvals(id, turn_id, request_json, decision, decided_at)

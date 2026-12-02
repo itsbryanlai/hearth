@@ -17,6 +17,7 @@ Every child gets a cleared environment plus the variables below, and nothing els
 - `PATH`, built from the login shell's `PATH` (a GUI app does not inherit the shell's), then Hearth's own `PATH`, then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. Only absolute entries from the first two are kept. The login shell runs with a cleared environment holding only `HOME`, `SHELL`, `USER` and `LOGNAME`, with a 10-second limit.
 - Telemetry off: `DISABLE_TELEMETRY=1`, `DO_NOT_TRACK=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 - `ANTHROPIC_API_KEY` and every other provider or credential variable are not passed. There is no setting to pass one for Claude, so `claude` uses the user's own login.
+- `CLAUDE_CONFIG_DIR`, only for a session that runs under a profile: the folder from that profile's setting (`agents.claude-code.profiles`), never from Hearth's own environment. Each folder holds its own `claude` login, so a profile selects which of the user's logins the session uses. Hearth passes the path as text and never opens, lists or checks the folder.
 
 **Qwen Code** (`crates/engine/src/agents/qwen.rs`, `spawn_env`):
 
@@ -39,6 +40,7 @@ Every child gets a cleared environment plus the variables below, and nothing els
 ## Consequences
 
 - A key exported in the user's shell does not reach `claude`. A user who wants API-key billing for Claude has no switch for it in v1.
+- A profile gives the session another of the user's own logins, not an API key; the line above still holds.
 - Qwen Code authenticates with provider keys only if the variable name is in the pass-through setting. A name that is unset in the login shell is skipped.
 - A proxy or certificate variable (`HTTPS_PROXY`, `SSL_CERT_FILE` and similar) is not passed to Claude or Qwen Code. A setup that needs one has no way to set it in v1 for Claude; for Qwen Code the user can add the name to the pass-through setting.
 - A new variable for any child is an edit to this record and to the code in the same pull request.
