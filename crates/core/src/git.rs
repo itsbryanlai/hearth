@@ -202,6 +202,59 @@ fn refuse_operation_in_progress(cwd: &Path, home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The command that prints the checkout's branch (empty output or failure: detached).
+/// The caller runs it, so it can bound the wait. A repo-configured fsmonitor program
+/// is switched off: the repo config is writable by the agent.
+pub fn current_branch_command(cwd: &Path, home: &Path) -> Command {
+    let mut command = local_command(cwd, home);
+    command.args([
+        "-c",
+        "core.fsmonitor=false",
+        "symbolic-ref",
+        "--quiet",
+        "--short",
+        "HEAD",
+    ]);
+    command
+}
+
+/// The command that lists uncommitted changes (staged, unstaged, untracked and not
+/// ignored); read-only (no optional index lock) and with fsmonitor switched off.
+pub fn uncommitted_changes_command(cwd: &Path, home: &Path) -> Command {
+    let mut command = local_command(cwd, home);
+    command.args([
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+    ]);
+    command
+}
+
+/// Parses the output of [`uncommitted_changes_command`] into `(status, path)`.
+/// Status is one letter as in a worktree diff: `A` (also untracked), `M`, `D`.
+pub fn parse_uncommitted_changes(stdout: &[u8]) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for record in stdout.split(|b| *b == 0) {
+        if record.len() < 4 {
+            continue;
+        }
+        let (x, y) = (record[0], record[1]);
+        let path = String::from_utf8_lossy(&record[3..]).into_owned();
+        let status = match (x, y) {
+            (b'?', _) | (b'A', _) => "A",
+            (b'D', _) | (_, b'D') => "D",
+            _ => "M",
+        };
+        files.push((status.to_owned(), path));
+    }
+    files
+}
+
 pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
     let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| {
         "Checkout is detached or Git is unavailable; select a branch and try again.".to_owned()

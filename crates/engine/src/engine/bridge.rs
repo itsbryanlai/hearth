@@ -479,6 +479,15 @@ async fn thread_info(shared: &Shared) -> Result<Value, String> {
         .get_thread(&shared.thread)
         .map_err(|e| e.to_string())?;
     let engine = Engine { inner };
+    if thread.worktree_path.is_none() {
+        // Working in the project folder: read the checkout itself, read-only.
+        let (branch, files) = engine.checkout_state(&thread.id).await;
+        return Ok(json!({
+            "branch": branch,
+            "worktree_path": Value::Null,
+            "changed_files": files,
+        }));
+    }
     let files = engine.handoff_changes(&thread).await.map(|files| {
         files
             .into_iter()
@@ -902,4 +911,48 @@ fn final_message(inner: &Inner, child: &ThreadId) -> Result<Value, String> {
         return Err("The sub-thread was cancelled.".into());
     }
     Ok(Value::String(text))
+}
+
+/// How long the checkout may take to answer before the fields are null.
+const CHECKOUT_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl Engine {
+    /// Branch and uncommitted changes of a thread working in the project folder.
+    /// Null for a field when the guard refuses the folder, Git fails or the read
+    /// outlasts the limit (the child is killed when dropped).
+    async fn checkout_state(
+        &self,
+        thread: &hearth_protocol::ThreadId,
+    ) -> (Option<String>, Option<Vec<Value>>) {
+        let Ok(cwd) = self.git_checkout(thread) else {
+            return (None, None);
+        };
+        let home = self.inner.home.clone();
+        let read = async {
+            let run = |command: std::process::Command| async move {
+                let mut command = tokio::process::Command::from(command);
+                command
+                    .kill_on_drop(true)
+                    .stdin(std::process::Stdio::null());
+                command.output().await.ok().filter(|o| o.status.success())
+            };
+            let branch = run(hearth_core::git::current_branch_command(&cwd, &home))
+                .await
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|b| b.trim().to_owned())
+                .filter(|b| !b.is_empty());
+            let files = run(hearth_core::git::uncommitted_changes_command(&cwd, &home))
+                .await
+                .map(|o| {
+                    hearth_core::git::parse_uncommitted_changes(&o.stdout)
+                        .into_iter()
+                        .map(|(status, path)| json!({"path": path, "status": status}))
+                        .collect::<Vec<_>>()
+                });
+            (branch, files)
+        };
+        tokio::time::timeout(CHECKOUT_READ_LIMIT, read)
+            .await
+            .unwrap_or((None, None))
+    }
 }
