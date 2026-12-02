@@ -27,11 +27,11 @@ Every child gets a cleared environment plus the variables below, and nothing els
 
 **git** (`crates/core/src/git.rs`):
 
-- Local commands (status, diff, worktree, snapshots): `PATH`, `HOME`, `GIT_TERMINAL_PROMPT=0`.
-- Commands that may touch the network (push): the same, plus `USER` and `SSH_AUTH_SOCK` if present, so an already signed-in `git` can reach its agent. Hearth never reads those values.
+- Local commands (status, diff, worktree, snapshots): `PATH`, `HOME`, `GIT_TERMINAL_PROMPT=0`, and `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.fsmonitor`, `GIT_CONFIG_VALUE_0=false` (git 2.31 or newer). The last three switch off a repo-configured fsmonitor program: the repo config is writable by the agent, and git would run the program on status and diff. Snapshots set them too.
+- Commands that may touch the network (push): the same, plus `USER` and `SSH_AUTH_SOCK` if present (and the fsmonitor variables above), so an already signed-in `git` can reach its agent. Hearth never reads those values.
 - Which `git` runs: on macOS `/usr/bin/git` is the developer-tools shim, so Hearth asks it once, with an empty environment, for `--exec-path` and spawns the real binary found there. On any surprise it falls back to `git` on `PATH`. The environment above is the same either way.
 
-**gh** (`crates/core/src/github.rs`): the network set above (`PATH`, `HOME`, `GIT_TERMINAL_PROMPT=0`, `USER`, `SSH_AUTH_SOCK`) plus `GH_PROMPT_DISABLED=1`. No other variable is set.
+**gh** (`crates/core/src/github.rs`): the network set above (`PATH`, `HOME`, `GIT_TERMINAL_PROMPT=0`, `USER`, `SSH_AUTH_SOCK`) plus `GH_PROMPT_DISABLED=1`. No other variable is set. The three fsmonitor `GIT_CONFIG_*` variables above are part of that network set, so a git that `gh` starts gets them too.
 
 **MCP helper**: the `hearth-mcp` helper is started by the agent. The one-time session token reaches it in an environment variable and is never stored or logged (`docs/spec.md` §4.4).
 
