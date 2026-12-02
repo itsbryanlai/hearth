@@ -5,12 +5,13 @@ import { threadStatus } from "../state/threadStatus";
 import { Composer } from "./Composer";
 import { CleanupDialog } from "./dialogs/CleanupDialog";
 import { HandoffDialog } from "./dialogs/HandoffDialog";
+import { ProfileSwitchDialog } from "./dialogs/ProfileSwitchDialog";
 import { Icon, Menu, MenuItem } from "./kit";
 import { ModelMenu } from "./panel/ModelMenu";
 import { ReviewPanel, type PanelTab } from "./panel/ReviewPanel";
 import { TranscriptView } from "./Transcript";
 
-type Dialog = { kind: "handoff" | "cleanup"; threadId: string };
+type Dialog = { kind: "handoff" | "cleanup" | "profile"; threadId: string };
 
 export function ThreadView() {
   // Panel and dialog belong to the thread they were opened on; switching threads closes them.
@@ -36,6 +37,7 @@ export function ThreadView() {
     () => agents.filter((agent) => agent.status.kind === "ready" && agent.id !== thread?.agent),
     [agents, thread?.agent],
   );
+  const supportsProfiles = useApp((s) => s.agents.some((agent) => agent.id === thread?.agent && agent.supportsProfiles));
   const remembersApprovals = useApp((s) => s.agents.some((agent) =>
     agent.id === thread?.agent && agent.remembersApprovals,
   ));
@@ -62,6 +64,7 @@ export function ThreadView() {
   const handled = useCallback((seq: number) => setPending((current) => (current?.seq === seq ? null : current)), []);
 
   const statusText = archived ? "Archived" : status === "approval" ? "Needs your approval" : status === "running" ? "Working…" : status === "idle" ? "Idle" : "";
+  const removedProfile = thread?.profile?.removed === true;
   const changed = stat && (stat.added > 0 || stat.deleted > 0) ? stat : null;
 
   return (
@@ -73,6 +76,12 @@ export function ThreadView() {
             <div className="th-meta">
               <span>{project?.name}</span>
               {thread.branch ? <span className="chip" title={thread.branch}><Icon name="branch" /> <span className="mono">{thread.branch}</span></span> : <span>working in repo</span>}
+              {thread.profile ? (
+                <span className={removedProfile ? "warn" : undefined} title="Login profile">
+                  Profile: {thread.profile.label}
+                </span>
+              ) : null}
+              {removedProfile && !archived ? <button type="button" className="btn sm" disabled={locked} onClick={() => openDialog("profile")}>Choose profile</button> : null}
               {statusText ? <span className={status === "approval" && !archived ? "warn" : undefined}>{statusText}</span> : null}
             </div>
           ) : null}
@@ -86,6 +95,7 @@ export function ThreadView() {
               handoffTarget={targets[0]?.label}
               handoffDisabled={locked || targets.length === 0}
               onHandoff={() => openDialog("handoff")}
+              onSwitchProfile={supportsProfiles ? () => openDialog("profile") : undefined}
             />
             <button type="button" className="btn" aria-pressed={panel === "changes"} onClick={() => togglePanel("changes")}>
               <Icon name="diff" />
@@ -98,6 +108,7 @@ export function ThreadView() {
             </button>
             <Menu className="btn icon" trigger={<><Icon name="more" /><span className="sr">More actions</span></>}>
               <MenuItem disabled={locked || targets.length === 0} onSelect={() => openDialog("handoff")}><Icon name="swap" /> Hand off…</MenuItem>
+              {supportsProfiles ? <MenuItem disabled={locked} onSelect={() => openDialog("profile")}><Icon name="swap" /> Switch profile…</MenuItem> : null}
               <MenuItem disabled={running || archivePending} onSelect={() => void setArchived(thread.id, !archived)}>
                 <Icon name="archive" /> {archived ? "Restore thread" : "Archive thread"}
               </MenuItem>
@@ -149,6 +160,9 @@ export function ThreadView() {
       </div>
       {thread && !archived && dialog === "handoff" && targets.length > 0 ? (
         <HandoffDialog key={thread.id + thread.agent} thread={thread} targets={targets} onClose={() => setDialogState(null)} />
+      ) : null}
+      {thread && !archived && dialog === "profile" && supportsProfiles ? (
+        <ProfileSwitchDialog key={thread.id + (thread.profile?.id ?? "")} thread={thread} onClose={() => setDialogState(null)} />
       ) : null}
       {thread && archived && dialog === "cleanup" && thread.branch ? <CleanupDialog key={thread.id} thread={thread} onClose={() => setDialogState(null)} /> : null}
     </main>

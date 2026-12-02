@@ -3,7 +3,7 @@ import { useApp } from "../../state/context";
 import { AgentGlyph, Icon, Menu, MenuItem, MenuRadio } from "../kit";
 
 /** Agent and model of a thread, as a menu: model choices, then the hand-off entry. */
-export function ModelMenu({ thread, locked, running, handoffTarget, handoffDisabled, onHandoff }: {
+export function ModelMenu({ thread, locked, running, handoffTarget, handoffDisabled, onHandoff, onSwitchProfile }: {
   thread: ThreadSummary;
   /** Running, archived or archive pending: no model can be chosen. */
   locked: boolean;
@@ -12,6 +12,8 @@ export function ModelMenu({ thread, locked, running, handoffTarget, handoffDisab
   handoffTarget: string | undefined;
   handoffDisabled: boolean;
   onHandoff: () => void;
+  /** Set only for an agent that supports profiles. */
+  onSwitchProfile?: () => void;
 }) {
   const picker = useApp((s) => s.modelPickers[thread.id]);
   const loadModels = useApp((s) => s.loadModels);
@@ -59,6 +61,14 @@ export function ModelMenu({ thread, locked, running, handoffTarget, handoffDisab
           </MenuRadio>
         ))}
         {running ? <p className="pop-note">Models can change between turns.</p> : null}
+        {onSwitchProfile ? (
+          <>
+            <hr />
+            <MenuItem disabled={locked} onSelect={onSwitchProfile}>
+              <Icon name="swap" /> Switch profile…
+            </MenuItem>
+          </>
+        ) : null}
         {handoffTarget ? (
           <>
             <hr />

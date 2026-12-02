@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentStatus } from "../../ipc/contract";
+import type { AgentProfile, AgentStatus } from "../../ipc/contract";
 import { useApp } from "../../state/context";
 import { Dialog } from "../kit/Dialog";
 
@@ -26,6 +26,12 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
   const [mode, setMode] = useState<"repo" | "worktree">("repo");
   const [base, setBase] = useState("");
   const [parent, setParent] = useState("");
+  const agentProfiles = useApp((s) => s.agentProfiles);
+  const [profiles, setProfiles] = useState<{ agent: string; list: AgentProfile[] } | null>(null);
+  // undefined = "Last used" (the engine picks); "" = default login; else a profile id.
+  const [choice, setChoice] = useState<{ agent: string; id: string } | null>(null);
+  const profileId = choice?.agent === agentId ? choice.id : undefined;
+  const setProfileId = (id: string | undefined) => setChoice(id === undefined ? null : { agent: agentId, id });
   const [pending, setPending] = useState(false);
   const [createError, setCreateError] = useState("");
   const creating = useRef(false);
@@ -42,6 +48,16 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
     return () => { closed.current = true; };
   }, [projectId, worktreeInfo]);
 
+  const selectedAgent = agents.find((agent) => agent.id === agentId);
+  const supportsProfiles = selectedAgent?.supportsProfiles === true;
+  useEffect(() => {
+    if (!supportsProfiles) return;
+    let current = true;
+    agentProfiles(agentId).then((saved) => { if (current) setProfiles({ agent: agentId, list: saved.profiles }); }, () => {});
+    return () => { current = false; };
+  }, [agentId, supportsProfiles, agentProfiles]);
+  const profileList = supportsProfiles && profiles?.agent === agentId ? profiles.list : [];
+
   const baseMissing = mode === "worktree" && !base.trim();
   const submit = () => {
     const selected = agents.find((agent) => agent.id === agentId);
@@ -49,7 +65,7 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
     creating.current = true;
     setPending(true);
     setCreateError("");
-    void createThread(projectId, selected.id, mode === "worktree" ? base : null, mode === "worktree" ? parent.trim() || null : null).then((error) => {
+    void createThread(projectId, selected.id, mode === "worktree" ? base : null, mode === "worktree" ? parent.trim() || null : null, profileList.length > 0 ? profileId : undefined).then((error) => {
       creating.current = false;
       setPending(false);
       if (error !== null) setCreateError(error);
@@ -79,6 +95,25 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
         ))}
         {!ready ? <p className="dlg-lead">No agent available</p> : null}
       </div>
+      {profileList.length > 0 ? (
+        <>
+          <div className="dlg-label">Login</div>
+          <div className="dlg-opts" role="radiogroup" aria-label="Login">
+            <button type="button" role="radio" aria-checked={profileId === undefined} className="dlg-opt" onClick={() => setProfileId(undefined)}>
+              <b>Last used</b>
+              <span className="d">The login this project used last, or your default.</span>
+            </button>
+            <button type="button" role="radio" aria-checked={profileId === ""} className="dlg-opt" onClick={() => setProfileId("")}>
+              <b>Default login</b>
+            </button>
+            {profileList.map((p) => (
+              <button key={p.id} type="button" role="radio" aria-checked={profileId === p.id} className="dlg-opt" onClick={() => setProfileId(p.id)}>
+                <b>{p.label}</b>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
       {info ? (
         <>
           <div className="dlg-label">Where should it work?</div>

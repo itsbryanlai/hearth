@@ -59,3 +59,6 @@
 .dlg-use th:first-child, .dlg-use td:first-child { text-align: left; }
 .dlg-bar { display: block; height: 6px; margin-top: 5px; border-radius: 3px; background: var(--sand); overflow: hidden; }
 .dlg-bar i { display: block; height: 100%; background: var(--accent); }
+.prof-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.prof-row, .prof-add { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.prof-row input[type="text"], .prof-row input:not([type]), .prof-add input { flex: 1 1 120px; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--fg); font-size: 13px; }

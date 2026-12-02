@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { DataSummary } from "../../ipc/contract";
 import { useApp } from "../../state/context";
 import { Dialog } from "../kit/Dialog";
+import { ProfilesSection } from "./ProfilesSection";
 
 function size(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -19,6 +20,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 function Main({ onClose, onDelete }: { onClose: () => void; onDelete: () => void }) {
   const diagnosticsPreview = useApp((s) => s.diagnosticsPreview);
   const diagnosticsSave = useApp((s) => s.diagnosticsSave);
+  const profileAgents = useApp((s) => s.agents).filter((a) => a.supportsProfiles);
   const [report, setReport] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
@@ -36,6 +38,7 @@ function Main({ onClose, onDelete }: { onClose: () => void; onDelete: () => void
   };
   return (
     <Dialog title="Settings" wide onClose={onClose}>
+      {profileAgents.map((agent) => <ProfilesSection key={agent.id} agent={agent} />)}
       <section className="dlg-section" aria-label="Diagnostics">
         <h3>Diagnostics</h3>
         <p className="dlg-lead">
