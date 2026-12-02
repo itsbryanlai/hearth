@@ -202,6 +202,49 @@ fn refuse_operation_in_progress(cwd: &Path, home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The checkout's branch name; `None` when HEAD is detached or Git cannot answer.
+pub fn current_branch_or_none(cwd: &Path, home: &Path) -> Option<String> {
+    git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .filter(|b| !b.is_empty())
+}
+
+/// Uncommitted changes in the checkout as `(status, path)`: staged, unstaged and
+/// untracked (not ignored). Status is one letter as in a worktree diff: `A` (also
+/// untracked), `M` or `D`; a rename is its old path `D` and new path `A`.
+/// Read-only: takes no optional index lock.
+pub fn uncommitted_changes(cwd: &Path, home: &Path) -> Result<Vec<(String, String)>, String> {
+    let output = local_command(cwd, home)
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ])
+        .output()
+        .map_err(|e| format!("Cannot run Git: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let mut files = Vec::new();
+    for record in output.stdout.split(|b| *b == 0) {
+        if record.len() < 4 {
+            continue;
+        }
+        let (x, y) = (record[0], record[1]);
+        let path = String::from_utf8_lossy(&record[3..]).into_owned();
+        let status = match (x, y) {
+            (b'?', _) | (b'A', _) => "A",
+            (b'D', _) | (_, b'D') => "D",
+            _ => "M",
+        };
+        files.push((status.to_owned(), path));
+    }
+    Ok(files)
+}
+
 pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
     let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| {
         "Checkout is detached or Git is unavailable; select a branch and try again.".to_owned()

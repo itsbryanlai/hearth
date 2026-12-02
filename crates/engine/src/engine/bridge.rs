@@ -479,6 +479,30 @@ async fn thread_info(shared: &Shared) -> Result<Value, String> {
         .get_thread(&shared.thread)
         .map_err(|e| e.to_string())?;
     let engine = Engine { inner };
+    if thread.worktree_path.is_none() {
+        // Working in the project folder: read the checkout itself, read-only.
+        let cwd = std::path::PathBuf::from(&thread.cwd);
+        let home = engine.inner.home.clone();
+        let (branch, files) = tokio::task::spawn_blocking(move || {
+            let branch = hearth_core::git::current_branch_or_none(&cwd, &home);
+            let files = hearth_core::git::uncommitted_changes(&cwd, &home)
+                .ok()
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .map(|(status, path)| json!({"path": path, "status": status}))
+                        .collect::<Vec<_>>()
+                });
+            (branch, files)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(json!({
+            "branch": branch,
+            "worktree_path": Value::Null,
+            "changed_files": files,
+        }));
+    }
     let files = engine.handoff_changes(&thread).await.map(|files| {
         files
             .into_iter()

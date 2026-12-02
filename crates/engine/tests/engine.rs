@@ -3176,6 +3176,21 @@ async fn mcp_engine(
     PathBuf,
     mpsc::UnboundedReceiver<ThreadEventPayload>,
 ) {
+    mcp_engine_in(w, fixtures, Some("HEAD".into())).await
+}
+
+/// `mcp_engine`; `base: None` makes a thread that works in the project folder.
+async fn mcp_engine_in(
+    w: &World,
+    fixtures: &[&str],
+    base: Option<String>,
+) -> (
+    Engine,
+    Arc<McpRecording>,
+    ThreadId,
+    PathBuf,
+    mpsc::UnboundedReceiver<ThreadEventPayload>,
+) {
     init_git(w);
     let adapter = Arc::new(McpRecording {
         inner: QwenAdapter(Arc::new(SequenceLauncher {
@@ -3206,7 +3221,7 @@ async fn mcp_engine(
     );
     let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
     let thread = engine
-        .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
+        .create_thread_in(&project.id, AgentId::QwenCode, base)
         .await
         .unwrap();
     let checkout = PathBuf::from(
@@ -3376,6 +3391,53 @@ fn token_of(spec: &McpServerSpec) -> String {
 fn socket_of(spec: &McpServerSpec) -> PathBuf {
     let at = spec.args.iter().position(|a| a == "--socket").unwrap();
     PathBuf::from(&spec.args[at + 1])
+}
+
+// Fails if thread_info returns null branch/changes for a thread working in the project
+// folder, or errors on a detached HEAD.
+#[tokio::test]
+async fn mcp_thread_info_reports_branch_and_uncommitted_changes_in_the_repo() {
+    for detach in [false, true] {
+        let w = world();
+        let (engine, adapter, thread, checkout, _rx) =
+            mcp_engine_in(&w, &["acp-cancel.jsonl"], None).await;
+        std::fs::write(checkout.join("tracked"), "edited").unwrap();
+        std::fs::write(checkout.join("staged"), "s").unwrap();
+        git_in(&checkout, &["add", "staged"]);
+        std::fs::write(checkout.join("loose"), "u").unwrap();
+        let branch = git_in(&checkout, &["symbolic-ref", "--short", "HEAD"]);
+        if detach {
+            git_in(&checkout, &["checkout", "-q", "--detach"]);
+        }
+        let ready = report_ready_when_offered(&adapter, None);
+        let (sent, ()) = tokio::join!(engine.send_message(&thread, say("count")), ready);
+        sent.unwrap();
+        let spec = adapter.offered.lock().unwrap()[0].clone();
+        let reply = ask_bridge(&spec, None, "thread_info").await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let info = &reply["result"];
+        assert!(info["worktree_path"].is_null());
+        if detach {
+            assert!(info["branch"].is_null(), "{info}");
+        } else {
+            assert_eq!(info["branch"], branch.as_str());
+        }
+        let mut files: Vec<(String, String)> = info["changed_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    f["path"].as_str().unwrap().to_owned(),
+                    f["status"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        files.sort();
+        let want = [("loose", "A"), ("staged", "A"), ("tracked", "M")]
+            .map(|(p, s)| (p.to_owned(), s.to_owned()));
+        assert_eq!(files, want, "{info}");
+    }
 }
 
 // Fails if thread_info does not report the thread's worktree, branch and changed file,
