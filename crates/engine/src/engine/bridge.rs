@@ -835,8 +835,21 @@ async fn handoff(shared: &Shared, arguments: &Value) -> Result<Value, String> {
     let child = {
         let title = format!("Hand-off: {}", first_line(task));
         let mut store = lock(&inner.store);
+        let inherited = store
+            .latest_agent_session(&parent.id)
+            .map_err(|e| e.to_string())?
+            .filter(|s| s.agent == target)
+            .map(|s| s.profile_id);
+        let profile = super::profiles::resolve_preferred(
+            &store,
+            registered.adapter.profile_env().is_some(),
+            &parent.project_id,
+            &target,
+            inherited,
+        )
+        .map_err(|e| e.0)?;
         let created = store
-            .create_thread_with_session(
+            .create_thread_with_profile(
                 &parent.project_id,
                 NewThread {
                     title: &title,
@@ -848,6 +861,7 @@ async fn handoff(shared: &Shared, arguments: &Value) -> Result<Value, String> {
                     parent_thread_id: Some(&parent.id.0),
                 },
                 &target,
+                profile.as_deref(),
             )
             .map_err(|e| e.to_string())?;
         created.id

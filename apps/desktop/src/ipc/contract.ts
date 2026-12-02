@@ -19,7 +19,26 @@ export type InstalledAgent = {
   label: string;
   status: AgentStatus;
   remembersApprovals: boolean;
+  /** The agent can run under a profile (a separate login folder). */
+  supportsProfiles?: boolean;
 };
+
+/** A saved profile: a label and the agent's config folder (a full path, or `~/…`). Never opened by Hearth. */
+export type AgentProfile = {
+  /** Empty on a new row; the engine fills it in. */
+  id: string;
+  label: string;
+  configDir: string;
+};
+
+export type AgentProfiles = {
+  profiles: AgentProfile[];
+  /** null = the agent's own default login. */
+  defaultProfile: string | null;
+};
+
+/** A thread's profile; a deleted profile reads "Removed profile". */
+export type ProfileRef = { id: string; label: string };
 
 export type HandoffDraft = {
   threadId: ThreadId;
@@ -40,6 +59,8 @@ export type ThreadSummary = {
   archived: boolean;
   /** Set on a hand-off sub-thread: the thread that asked for it. */
   parentThreadId?: ThreadId | null;
+  /** The profile the current session runs under; null/absent = the agent's own default login. */
+  profile?: ProfileRef | null;
 };
 
 export type ModelChoice = { id: string; label: string; resolvedId: string | null };
@@ -154,7 +175,7 @@ export interface Ipc {
   removeProject(projectId: ProjectId): Promise<void>;
   listThreads(projectId: ProjectId): Promise<ThreadSummary[]>;
   worktreeInfo(projectId: ProjectId): Promise<{ isGit: boolean; base: string | null; reason: string | null }>;
-  createThread(projectId: ProjectId, agent: AgentId, base: string | null, parent?: string | null): Promise<ThreadSummary>;
+  createThread(projectId: ProjectId, agent: AgentId, base: string | null, parent?: string | null, profileId?: string | null): Promise<ThreadSummary>;
   loadThread(threadId: ThreadId): Promise<ThreadSnapshot>;
   reviewTurns(threadId: ThreadId): Promise<ReviewTurn[]>;
   startWorktreeReview(threadId: ThreadId): Promise<string>;
@@ -189,6 +210,13 @@ export interface Ipc {
   openPr(threadId: ThreadId, title: string, body: string): Promise<PullRequest>;
   listThreadModels(threadId: ThreadId): Promise<ThreadModels>;
   setThreadModel(threadId: ThreadId, modelId: string): Promise<ThreadSummary>;
+  agentProfiles(agent: AgentId): Promise<AgentProfiles>;
+  /** Replaces the agent's profiles and default (validated; an empty id gets a new one). Returns what was saved. */
+  saveAgentProfiles(agent: AgentId, profiles: AgentProfile[], defaultProfile: string | null): Promise<AgentProfiles>;
+  /** Builds an editable preamble for continuing under another profile of the same agent (null or "" = the default login); starts nothing. Refused when the thread already runs under that profile. */
+  draftProfileSwitch(threadId: ThreadId, profileId: string | null): Promise<HandoffDraft>;
+  /** Starts a new session under that profile and sends `text` as its first turn. The transcript stays. */
+  startProfileSwitch(threadId: ThreadId, profileId: string | null, text: string): Promise<ThreadSummary>;
   /** Builds an editable preamble locally; starts nothing. */
   draftHandoff(threadId: ThreadId, target: AgentId): Promise<HandoffDraft>;
   /** Switches the thread to `target` and sends `text` as its first turn there. */

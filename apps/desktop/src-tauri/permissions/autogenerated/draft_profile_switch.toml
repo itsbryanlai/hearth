@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-draft-profile-switch"
+description = "Enables the draft_profile_switch command without any pre-configured scope."
+commands.allow = ["draft_profile_switch"]
+
+[[permission]]
+identifier = "deny-draft-profile-switch"
+description = "Denies the draft_profile_switch command without any pre-configured scope."
+commands.deny = ["draft_profile_switch"]

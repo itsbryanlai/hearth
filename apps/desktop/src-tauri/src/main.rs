@@ -123,9 +123,10 @@ async fn create_thread(
     agent: AgentId,
     base: Option<String>,
     parent: Option<String>,
+    profile_id: Option<String>,
 ) -> Result<ThreadSummary, String> {
     engine
-        .create_thread_in_parent(&project_id, agent, base, parent)
+        .create_thread_in_parent(&project_id, agent, base, parent, profile_id)
         .await
         .map_err(show)
 }
@@ -394,6 +395,51 @@ async fn set_thread_model(
 }
 
 #[tauri::command]
+fn agent_profiles(
+    engine: State<'_, Engine>,
+    agent: AgentId,
+) -> Result<hearth_engine::AgentProfiles, String> {
+    engine.agent_profiles(&agent).map_err(show)
+}
+
+#[tauri::command]
+fn save_agent_profiles(
+    engine: State<'_, Engine>,
+    agent: AgentId,
+    profiles: Vec<hearth_engine::AgentProfile>,
+    default_profile: Option<String>,
+) -> Result<hearth_engine::AgentProfiles, String> {
+    engine
+        .save_agent_profiles(&agent, profiles, default_profile)
+        .map_err(show)
+}
+
+#[tauri::command]
+async fn draft_profile_switch(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+    profile_id: Option<String>,
+) -> Result<hearth_engine::HandoffDraft, String> {
+    engine
+        .draft_profile_switch(&thread_id, profile_id)
+        .await
+        .map_err(show)
+}
+
+#[tauri::command]
+async fn start_profile_switch(
+    engine: State<'_, Engine>,
+    thread_id: ThreadId,
+    profile_id: Option<String>,
+    text: String,
+) -> Result<ThreadSummary, String> {
+    engine
+        .start_profile_switch(&thread_id, profile_id, text)
+        .await
+        .map_err(show)
+}
+
+#[tauri::command]
 async fn draft_handoff(
     engine: State<'_, Engine>,
     thread_id: ThreadId,
@@ -592,6 +638,10 @@ fn main() {
             open_pr,
             list_thread_models,
             set_thread_model,
+            agent_profiles,
+            save_agent_profiles,
+            draft_profile_switch,
+            start_profile_switch,
             draft_handoff,
             start_handoff,
             send_message,

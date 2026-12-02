@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-profiles"
+description = "Enables the agent_profiles command without any pre-configured scope."
+commands.allow = ["agent_profiles"]
+
+[[permission]]
+identifier = "deny-agent-profiles"
+description = "Denies the agent_profiles command without any pre-configured scope."
+commands.deny = ["agent_profiles"]

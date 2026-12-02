@@ -20,8 +20,8 @@ export function createTauriIpc(): Ipc {
     removeProject: (projectId) => invoke("remove_project", { projectId }),
     listThreads: (projectId) => invoke("list_threads", { projectId }),
     worktreeInfo: (projectId) => invoke("worktree_info", { projectId }),
-    createThread: (projectId, agent, base, parent) =>
-      invoke("create_thread", { projectId, agent, base, parent }),
+    createThread: (projectId, agent, base, parent, profileId) =>
+      invoke("create_thread", { projectId, agent, base, parent, profileId }),
     loadThread: (threadId) => invoke("load_thread", { threadId }),
     reviewTurns: (threadId) => invoke("review_turns", { threadId }),
     startWorktreeReview: (threadId) => invoke("start_worktree_review", { threadId }),
@@ -48,6 +48,10 @@ export function createTauriIpc(): Ipc {
     openPr: (threadId, title, body) => invoke("open_pr", { threadId, title, body }),
     listThreadModels: (threadId) => invoke("list_thread_models", { threadId }),
     setThreadModel: (threadId, modelId) => invoke("set_thread_model", { threadId, modelId }),
+    agentProfiles: (agent) => invoke("agent_profiles", { agent }),
+    saveAgentProfiles: (agent, profiles, defaultProfile) => invoke("save_agent_profiles", { agent, profiles, defaultProfile }),
+    draftProfileSwitch: (threadId, profileId) => invoke("draft_profile_switch", { threadId, profileId }),
+    startProfileSwitch: (threadId, profileId, text) => invoke("start_profile_switch", { threadId, profileId, text }),
     draftHandoff: (threadId, target) => invoke("draft_handoff", { threadId, target }),
     startHandoff: (threadId, target, text) => invoke("start_handoff", { threadId, target, text }),
     sendMessage: (threadId, input) =>

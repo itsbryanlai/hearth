@@ -78,12 +78,20 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
 
+    /// The environment variable this agent reads its config folder from, if it
+    /// can run under a profile. The name stays inside the adapter's own
+    /// spawn code; the engine only learns that profiles are supported.
+    fn profile_env(&self) -> Option<&'static str> {
+        None
+    }
+
     fn open_session<'a>(
         &'a self,
         cwd: &'a Path,
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
         mcp: Option<&'a McpServerSpec>,
+        profile_dir: Option<&'a Path>,
     ) -> AgentFuture<'a, Result<OpenSession, String>>;
 }
 

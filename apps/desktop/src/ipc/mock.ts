@@ -1,5 +1,6 @@
 import type { AgentEvent, ApprovalDecision } from "@hearth/protocol";
 import type {
+  AgentProfiles,
   Ipc,
   ModelChoice,
   Project,
@@ -79,6 +80,8 @@ export function createMockIpc(options: Options = {}): Ipc {
     { id: "th2", projectId: "p1", title: "Add retry to the sync job", agent: "qwen-code", model: "qwen3-coder", branch: null, archived: false },
   ];
   const selections = new Map<string, string>();
+  const profileStore = new Map<string, AgentProfiles>();
+  const lastProfile = new Map<string, string>();
   const turns = new Map<string, TurnSnapshot[]>([
     [
       "th1",
@@ -131,7 +134,7 @@ export function createMockIpc(options: Options = {}): Ipc {
 
   return {
     async listAgents() {
-      return [{ id: "qwen-code", label: "Qwen Code", status: { kind: "ready" }, remembersApprovals: true }];
+      return [{ id: "qwen-code", label: "Qwen Code", status: { kind: "ready" }, remembersApprovals: true, supportsProfiles: false }];
     },
     usageSummary: async () => [],
     diagnosticsPreview: async () => "Hearth diagnostics\nProjects: 1\n",
@@ -162,7 +165,14 @@ export function createMockIpc(options: Options = {}): Ipc {
     cleanupPath: async () => null,
     removeThreadWorktree: async () => { throw new Error("This thread has no worktree."); },
     deleteThreadBranch: async () => { throw new Error("This thread has no worktree."); },
-    async createThread(projectId, agent) {
+    async createThread(projectId, agent, _base, _parent, profileId) {
+      const saved = profileStore.get(agent);
+      const chosen =
+        profileId === undefined || profileId === null
+          ? (lastProfile.get(`${projectId}:${agent}`) ?? saved?.defaultProfile ?? "")
+          : profileId;
+      const found = saved?.profiles.find((p) => p.id === chosen);
+      if (chosen !== "" && !found) throw new Error("That profile no longer exists.");
       const thread: ThreadSummary = {
         id: id("th"),
         projectId,
@@ -171,7 +181,9 @@ export function createMockIpc(options: Options = {}): Ipc {
         model: agent === "qwen-code" ? "qwen3-coder" : "opus",
         branch: null,
         archived: false,
+        profile: found ? { id: found.id, label: found.label } : null,
       };
+      if (saved) lastProfile.set(`${projectId}:${agent}`, chosen);
       threads.push(thread);
       return thread;
     },
@@ -251,6 +263,45 @@ export function createMockIpc(options: Options = {}): Ipc {
       threads[index] = updated;
       selections.set(threadId, modelId);
       return updated;
+    },
+    async agentProfiles(agent) {
+      return profileStore.get(agent) ?? { profiles: [], defaultProfile: null };
+    },
+    async saveAgentProfiles(agent, profiles, defaultProfile) {
+      const labels = new Set<string>();
+      const rows = profiles.map((p) => {
+        const label = p.label.trim();
+        if (!label) throw new Error("Enter a name for the profile.");
+        if (labels.has(label.toLowerCase())) throw new Error(`Another profile is already named ${label}.`);
+        labels.add(label.toLowerCase());
+        if (!p.configDir.startsWith("/") && !p.configDir.startsWith("~/")) throw new Error("The folder must be a full path, starting with / or ~/.");
+        return { id: p.id || id("prof"), label, configDir: p.configDir };
+      });
+      if (defaultProfile && !rows.some((p) => p.id === defaultProfile)) throw new Error("The default profile is not in the list.");
+      const saved = { profiles: rows, defaultProfile: defaultProfile || null };
+      profileStore.set(agent, saved);
+      return saved;
+    },
+    async draftProfileSwitch(threadId, profileId) {
+      const thread = threads.find((t) => t.id === threadId);
+      if (!thread) throw new Error(`unknown thread ${threadId}`);
+      const found = profileStore.get(thread.agent)?.profiles.find((p) => p.id === profileId);
+      if (profileId && !found) throw new Error("That profile no longer exists.");
+      if ((thread.profile?.id ?? null) === (found?.id ?? null)) throw new Error("This thread already uses that agent and profile.");
+      return { threadId, sourceAgent: thread.agent, targetAgent: thread.agent, text: `Original goal:\n${thread.title}\n\nWorking tree:\nGit context is unavailable for this thread.\n` };
+    },
+    async startProfileSwitch(threadId, profileId, text) {
+      const index = threads.findIndex((t) => t.id === threadId);
+      const thread = threads[index];
+      if (!thread) throw new Error(`unknown thread ${threadId}`);
+      if (running.has(threadId)) throw new Error("Wait for the current turn to finish.");
+      if (text.trim() === "") throw new Error("The hand-off message is empty.");
+      await this.draftProfileSwitch(threadId, profileId);
+      const found = profileStore.get(thread.agent)?.profiles.find((p) => p.id === profileId);
+      lastProfile.set(`${thread.projectId}:${thread.agent}`, found?.id ?? "");
+      const updated = { ...thread, profile: found ? { id: found.id, label: found.label } : null };
+      threads[index] = updated;
+      return this.sendMessage(threadId, { kind: "text", text }).then(() => updated);
     },
     async draftHandoff(threadId, target) {
       const thread = threads.find((t) => t.id === threadId);

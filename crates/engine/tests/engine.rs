@@ -409,6 +409,11 @@ async fn reopening_after_a_turn_left_mid_approval_ends_it_and_allows_sending() {
     assert_eq!(next[0].seq, snap.last_seq + 1);
 }
 
+/// One line per agent spawn: the `CLAUDE_CONFIG_DIR` it was given, or `UNSET`.
+fn config_dir_log(w: &World) -> PathBuf {
+    w.home.join("claude-config-dir.log")
+}
+
 fn claude_adapter(
     w: &World,
     scenario: &str,
@@ -425,10 +430,12 @@ fn claude_adapter(
         format!(
             r#"#!/bin/sh
 test "$DISABLE_TELEMETRY:$DO_NOT_TRACK:$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1:1:1 || exit 1
+test "$1" = --version || printf '%s\n' "${{CLAUDE_CONFIG_DIR-UNSET}}" >> '{}'
 export REPLAY_VERSION=2.1.328 REPLAY_SCENARIO='{scenario}' REPLAY_FIXTURE='{}'
 {check_resume}
 exec '{}' "$@"
 "#,
+            config_dir_log(w).display(),
             fixture.display(),
             replay.display(),
         ),
@@ -489,12 +496,13 @@ impl AgentAdapter for GatedClaude {
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
         mcp: Option<&'a McpServerSpec>,
+        profile_dir: Option<&'a Path>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         Box::pin(async move {
             self.entered.notify_one();
             self.release.notified().await;
             self.adapter
-                .open_session(cwd, resume_id, passthrough, mcp)
+                .open_session(cwd, resume_id, passthrough, mcp, profile_dir)
                 .await
         })
     }
@@ -1226,6 +1234,7 @@ async fn custom_worktree_parent_survives_reopen() {
             AgentId::QwenCode,
             Some("HEAD".into()),
             Some(parent.to_string_lossy().into_owned()),
+            None,
         )
         .await
         .unwrap();
@@ -1269,7 +1278,8 @@ async fn invalid_custom_parents_are_refused() {
                     &project.id,
                     AgentId::QwenCode,
                     Some("HEAD".into()),
-                    Some(parent.to_string_lossy().into_owned())
+                    Some(parent.to_string_lossy().into_owned()),
+                    None,
                 )
                 .await
                 .is_err()
@@ -3074,10 +3084,13 @@ impl AgentAdapter for McpRecording {
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
         mcp: Option<&'a McpServerSpec>,
+        profile_dir: Option<&'a Path>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         self.offered.lock().unwrap().extend(mcp.cloned());
         let prompts = self.prompts.clone();
-        let opened = self.inner.open_session(cwd, resume_id, passthrough, mcp);
+        let opened = self
+            .inner
+            .open_session(cwd, resume_id, passthrough, mcp, profile_dir);
         Box::pin(async move {
             let mut opened = opened.await?;
             opened.session = Arc::new(CountingSession {
@@ -3857,6 +3870,7 @@ impl AgentAdapter for NamedToolClaude {
         resume_id: Option<&'a str>,
         passthrough: &'a [String],
         mcp: Option<&'a McpServerSpec>,
+        profile_dir: Option<&'a Path>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         let name = mcp.map_or("none", |m| m.name.as_str());
         let tool = self.tool_template.replace("{name}", name);
@@ -3873,7 +3887,8 @@ impl AgentAdapter for NamedToolClaude {
         assert_ne!(edited, self.source);
         std::fs::write(&self.fixture, edited).unwrap();
         self.offered.lock().unwrap().extend(mcp.cloned());
-        self.inner.open_session(cwd, resume_id, passthrough, mcp)
+        self.inner
+            .open_session(cwd, resume_id, passthrough, mcp, profile_dir)
     }
 }
 
@@ -4215,6 +4230,7 @@ impl AgentAdapter for DraftAgent {
         resume_id: Option<&'a str>,
         _passthrough: &'a [String],
         mcp: Option<&'a McpServerSpec>,
+        _profile_dir: Option<&'a Path>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         self.log
             .opened
@@ -4647,4 +4663,544 @@ async fn remove_project_refuses_while_a_turn_runs() {
     assert_eq!(engine.list_projects().unwrap().len(), 1);
     assert_eq!(engine.list_threads(&project.id).unwrap().len(), 1);
     engine.cancel_turn(&thread).await.unwrap();
+}
+
+// ---- agent profiles ----
+
+fn spawn_log(w: &World) -> Vec<String> {
+    std::fs::read_to_string(config_dir_log(w))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn profile(label: &str, dir: &str) -> hearth_engine::AgentProfile {
+    hearth_engine::AgentProfile {
+        id: String::new(),
+        label: label.into(),
+        config_dir: dir.into(),
+    }
+}
+
+async fn run_one_turn(
+    engine: &Engine,
+    rx: &mut mpsc::UnboundedReceiver<ThreadEventPayload>,
+    thread: &ThreadId,
+) {
+    engine.send_message(thread, say("go")).await.unwrap();
+    until(rx, is_end).await;
+}
+
+fn simple_claude(w: &World) -> (Engine, mpsc::UnboundedReceiver<ThreadEventPayload>) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude/simple.jsonl");
+    claude_engine(w, "simple", &fixture, None)
+}
+
+// Fails if a profile's folder is not handed to Claude for a profile session, or if the
+// variable reaches a default-login session (from the setting, a leftover, or Hearth's own environment).
+#[tokio::test]
+async fn profile_session_gets_its_config_dir_and_the_default_login_gets_none() {
+    let w = world();
+    let (engine, mut rx) = simple_claude(&w);
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let saved = engine
+        .save_agent_profiles(
+            &AgentId::ClaudeCode,
+            vec![profile("Work", "/elsewhere/claude-work")],
+            None,
+        )
+        .unwrap();
+    let work = saved.profiles[0].id.clone();
+
+    let with_profile = engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(work.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(with_profile.profile.as_ref().unwrap().label, "Work");
+    run_one_turn(&engine, &mut rx, &with_profile.id).await;
+
+    let default_login = engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(String::new()),
+        )
+        .await
+        .unwrap();
+    assert!(default_login.profile.is_none());
+    run_one_turn(&engine, &mut rx, &default_login.id).await;
+
+    assert_eq!(spawn_log(&w), ["/elsewhere/claude-work", "UNSET"]);
+}
+
+// Fails if resuming a thread follows the current default profile instead of the profile its session started under.
+#[tokio::test]
+async fn profile_resume_uses_the_sessions_own_profile_after_the_default_changed() {
+    let w = world();
+    let (first, mut rx) = simple_claude(&w);
+    let project = first.add_project(w.project.to_str().unwrap()).unwrap();
+    let saved = first
+        .save_agent_profiles(
+            &AgentId::ClaudeCode,
+            vec![profile("Work", "/p/work"), profile("Home", "/p/home")],
+            None,
+        )
+        .unwrap();
+    let (work, home) = (saved.profiles[0].id.clone(), saved.profiles[1].id.clone());
+    let thread = first
+        .create_thread_in_parent(&project.id, AgentId::ClaudeCode, None, None, Some(work))
+        .await
+        .unwrap()
+        .id;
+    run_one_turn(&first, &mut rx, &thread).await;
+    first
+        .save_agent_profiles(&AgentId::ClaudeCode, saved.profiles.clone(), Some(home))
+        .unwrap();
+    drop(first);
+
+    // A new engine has no live session: the next send reopens the thread.
+    let (reopened, mut rx) = simple_claude(&w);
+    run_one_turn(&reopened, &mut rx, &thread).await;
+    assert_eq!(spawn_log(&w), ["/p/work", "/p/work"]);
+}
+
+// Fails if a thread whose profile was deleted still starts the agent (under the default login) instead of refusing.
+#[tokio::test]
+async fn profile_removed_thread_refuses_to_send_and_spawns_nothing() {
+    let w = world();
+    let (engine, _rx) = simple_claude(&w);
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let saved = engine
+        .save_agent_profiles(&AgentId::ClaudeCode, vec![profile("Work", "/p/work")], None)
+        .unwrap();
+    let thread = engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(saved.profiles[0].id.clone()),
+        )
+        .await
+        .unwrap();
+    engine
+        .save_agent_profiles(&AgentId::ClaudeCode, vec![], None)
+        .unwrap();
+
+    let error = engine
+        .send_message(&thread.id, say("go"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "This thread used a Claude Code profile that was removed. Choose a profile to continue."
+    );
+    assert!(spawn_log(&w).is_empty());
+    let summary = engine.load_thread(&thread.id).unwrap().thread;
+    assert_eq!(summary.profile.unwrap().label, "Removed profile");
+}
+
+// Fails if an agent without the capability is offered profiles or is ever handed a profile folder.
+#[tokio::test]
+async fn profile_unsupported_agent_never_gets_a_folder_even_with_profiles_in_settings() {
+    let w = world();
+    let dirs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![Registration {
+                id: AgentId::QwenCode,
+                label: "Qwen Code",
+                adapter: Arc::new(ProfileProbe {
+                    inner: DraftAgent {
+                        events: reply("ok"),
+                        hang: false,
+                        log: Arc::new(DraftLog::default()),
+                    },
+                    dirs: dirs.clone(),
+                    supports: false,
+                    version_note: None,
+                }),
+            }],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    assert!(!engine.list_agents().await[0].supports_profiles);
+    assert!(
+        engine
+            .save_agent_profiles(&AgentId::QwenCode, vec![profile("X", "/p/x")], None)
+            .is_err()
+    );
+    // Even a row written to the settings directly is ignored.
+    hearth_core::store::Store::open(&w.db)
+        .unwrap()
+        .set_setting(
+            "agents.qwen-code.profiles",
+            &serde_json::json!([{ "id": "x1", "label": "X", "configDir": "/p/x" }]),
+        )
+        .unwrap();
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    assert!(
+        engine
+            .create_thread_in_parent(
+                &project.id,
+                AgentId::QwenCode,
+                None,
+                None,
+                Some("x1".into())
+            )
+            .await
+            .is_err()
+    );
+    let thread = engine
+        .create_thread(&project.id, AgentId::QwenCode)
+        .await
+        .unwrap();
+    assert!(thread.profile.is_none());
+    run_one_turn(&engine, &mut rx, &thread.id).await;
+    assert_eq!(*dirs.lock().unwrap(), [None::<PathBuf>]);
+}
+
+/// Wraps a scripted agent that has no profile capability and records the folder it was offered.
+struct ProfileProbe {
+    inner: DraftAgent,
+    supports: bool,
+    dirs: Arc<std::sync::Mutex<Vec<Option<PathBuf>>>>,
+    /// Makes `availability` report this text as an unsupported version.
+    version_note: Option<String>,
+}
+
+impl AgentAdapter for ProfileProbe {
+    fn availability(&self) -> AgentFuture<'_, AgentStatus> {
+        if let Some(version) = self.version_note.clone() {
+            return Box::pin(async move { AgentStatus::Unsupported { version } });
+        }
+        self.inner.availability()
+    }
+
+    fn profile_env(&self) -> Option<&'static str> {
+        self.supports.then_some("PROBE_DIR")
+    }
+
+    fn open_session<'a>(
+        &'a self,
+        cwd: &'a Path,
+        resume_id: Option<&'a str>,
+        passthrough: &'a [String],
+        mcp: Option<&'a McpServerSpec>,
+        profile_dir: Option<&'a Path>,
+    ) -> AgentFuture<'a, Result<OpenSession, String>> {
+        self.dirs
+            .lock()
+            .unwrap()
+            .push(profile_dir.map(Path::to_path_buf));
+        self.inner
+            .open_session(cwd, resume_id, passthrough, mcp, profile_dir)
+    }
+}
+
+// Fails if a bad profile is accepted or saved, or if saving touches the folder (here under a denylisted ~/.claude* path).
+#[tokio::test]
+async fn profile_save_validates_and_never_touches_the_folder() {
+    let w = world();
+    let (engine, _rx) = simple_claude(&w);
+    let rows = |list: Vec<hearth_engine::AgentProfile>| {
+        engine.save_agent_profiles(&AgentId::ClaudeCode, list, None)
+    };
+    for (name, bad) in [
+        ("empty label", vec![profile("  ", "/p/a")]),
+        (
+            "duplicate label",
+            vec![profile("Work", "/p/a"), profile("work", "/p/b")],
+        ),
+        ("relative path", vec![profile("A", "p/a")]),
+        ("other user's home", vec![profile("A", "~bob/a")]),
+        ("NUL", vec![profile("A", "/p/a\0b")]),
+        ("newline", vec![profile("A", "/p/a\nb")]),
+        ("tab", vec![profile("A", "/p/a\tb")]),
+        ("dot-dot", vec![profile("A", "/p/../a")]),
+        ("root", vec![profile("A", "/")]),
+        ("bare home marker", vec![profile("A", "~/")]),
+        (
+            "the home folder",
+            vec![profile("A", w.home.to_str().unwrap())],
+        ),
+    ] {
+        assert!(rows(bad).is_err(), "{name} was accepted");
+    }
+    assert!(
+        engine
+            .agent_profiles(&AgentId::ClaudeCode)
+            .unwrap()
+            .profiles
+            .is_empty()
+    );
+
+    let denied = w.home.join(".claude-work");
+    let saved = rows(vec![profile("Work", "~/.claude-work")]).unwrap();
+    assert_eq!(saved.profiles[0].config_dir, denied.to_str().unwrap());
+    assert!(!denied.exists(), "saving created the folder");
+
+    // A folder in use by a thread cannot be re-pointed; a rename is fine.
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(saved.profiles[0].id.clone()),
+        )
+        .await
+        .unwrap();
+    let mut moved = saved.profiles.clone();
+    moved[0].config_dir = "/p/elsewhere".into();
+    let error = rows(moved).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Profile Work is used by threads; add a new profile for another folder."
+    );
+    let mut renamed = saved.profiles.clone();
+    renamed[0].label = "Office".into();
+    assert_eq!(rows(renamed).unwrap().profiles[0].label, "Office");
+}
+
+// Fails if a profile switch drops the context (the new session gets no preamble), keeps the old
+// session or profile, or lets the same profile "switch" to itself.
+#[tokio::test]
+async fn profile_switch_sends_the_preamble_first_under_the_new_profile_and_keeps_the_transcript() {
+    let w = world();
+    let log = Arc::new(DraftLog::default());
+    let dirs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![Registration {
+                id: AgentId::ClaudeCode,
+                label: "Claude Code",
+                adapter: Arc::new(ProfileProbe {
+                    inner: DraftAgent {
+                        events: reply("ok"),
+                        hang: false,
+                        log: log.clone(),
+                    },
+                    dirs: dirs.clone(),
+                    supports: true,
+                    version_note: None,
+                }),
+            }],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let saved = engine
+        .save_agent_profiles(
+            &AgentId::ClaudeCode,
+            vec![profile("Work", "/p/work"), profile("Home", "/p/home")],
+            None,
+        )
+        .unwrap();
+    let (work, home) = (saved.profiles[0].id.clone(), saved.profiles[1].id.clone());
+    let thread = engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(work.clone()),
+        )
+        .await
+        .unwrap()
+        .id;
+    engine
+        .send_message(&thread, say("fix the parser"))
+        .await
+        .unwrap();
+    until(&mut rx, is_end).await;
+
+    assert!(
+        engine
+            .draft_profile_switch(&thread, Some(work))
+            .await
+            .is_err(),
+        "same profile must be refused"
+    );
+    let draft = engine
+        .draft_profile_switch(&thread, Some(home.clone()))
+        .await
+        .unwrap();
+    assert!(draft.text.contains("fix the parser"));
+    let switched = engine
+        .start_profile_switch(&thread, Some(home.clone()), draft.text.clone())
+        .await
+        .unwrap();
+    until(&mut rx, is_end).await;
+    assert_eq!(switched.profile.unwrap().id, home);
+
+    assert_eq!(engine.load_thread(&thread).unwrap().turns.len(), 2);
+    assert_eq!(log.prompts.lock().unwrap().last().unwrap(), &draft.text);
+    assert_eq!(
+        *dirs.lock().unwrap(),
+        [
+            Some(PathBuf::from("/p/work")),
+            Some(PathBuf::from("/p/home"))
+        ]
+    );
+    let again = engine
+        .create_thread(&project.id, AgentId::ClaudeCode)
+        .await
+        .unwrap();
+    assert_eq!(
+        again.profile.unwrap().id,
+        home,
+        "the switch is remembered as the project's last profile"
+    );
+}
+
+// Fails if a thread that leaves an agent and comes back (a hand-off round trip) lands on the
+// default or last-used profile instead of the profile it ran under before.
+#[tokio::test]
+async fn profile_round_trip_through_another_agent_returns_to_the_threads_profile() {
+    let w = world();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let scripted = |supports| {
+        Arc::new(ProfileProbe {
+            inner: DraftAgent {
+                events: reply("ok"),
+                hang: false,
+                log: Arc::new(DraftLog::default()),
+            },
+            dirs: Arc::default(),
+            supports,
+            version_note: None,
+        })
+    };
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![
+                Registration {
+                    id: AgentId::ClaudeCode,
+                    label: "Claude Code",
+                    adapter: scripted(true),
+                },
+                Registration {
+                    id: AgentId::QwenCode,
+                    label: "Qwen Code",
+                    adapter: scripted(false),
+                },
+            ],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let saved = engine
+        .save_agent_profiles(
+            &AgentId::ClaudeCode,
+            vec![profile("Work", "/p/work"), profile("Home", "/p/home")],
+            Some(
+                // The default differs from the thread's own profile.
+                String::new(),
+            ),
+        )
+        .unwrap();
+    let work = saved.profiles[0].id.clone();
+    let thread = engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(work.clone()),
+        )
+        .await
+        .unwrap()
+        .id;
+    engine.send_message(&thread, say("go")).await.unwrap();
+    until(&mut rx, is_end).await;
+    // Another thread moves the project's "last used" to the default login.
+    engine
+        .create_thread_in_parent(
+            &project.id,
+            AgentId::ClaudeCode,
+            None,
+            None,
+            Some(String::new()),
+        )
+        .await
+        .unwrap();
+
+    engine
+        .start_handoff(&thread, AgentId::QwenCode, "to qwen".into())
+        .await
+        .unwrap();
+    until(&mut rx, is_end).await;
+    let back = engine
+        .start_handoff(&thread, AgentId::ClaudeCode, "back".into())
+        .await
+        .unwrap();
+    until(&mut rx, is_end).await;
+    assert_eq!(back.profile.unwrap().id, work);
+}
+
+// Fails if a profile folder typed by the user can reach the exported diagnostics (here through an
+// agent's version text, outside the generic home and project redactions).
+#[tokio::test]
+async fn profile_folder_never_appears_in_the_diagnostics_export() {
+    let w = world();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let engine = Engine::new(
+        EngineConfig {
+            db_path: Some(w.db.clone()),
+            home: w.home.clone(),
+            roots: vec![],
+            agents: vec![Registration {
+                id: AgentId::ClaudeCode,
+                label: "Claude Code",
+                adapter: Arc::new(ProfileProbe {
+                    inner: DraftAgent {
+                        events: reply("ok"),
+                        hang: false,
+                        log: Arc::new(DraftLog::default()),
+                    },
+                    dirs: Arc::default(),
+                    supports: true,
+                    version_note: Some("2.0 /vol/prof-a/x".into()),
+                }),
+            }],
+        },
+        Arc::new(ChannelSink(tx)),
+    )
+    .unwrap();
+    // The note is only visible to the report while the agent reports it; save needs `supports`.
+    engine
+        .save_agent_profiles(
+            &AgentId::ClaudeCode,
+            vec![profile("Work", "/vol/prof-a")],
+            None,
+        )
+        .unwrap();
+    let report = engine.diagnostics_preview().await.unwrap();
+    assert!(!report.contains("prof-a"), "{report}");
+    assert!(report.contains("unsupported version"), "{report}");
 }

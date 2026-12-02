@@ -32,6 +32,7 @@ const NEW_THREAD_TITLE: &str = "New thread";
 #[cfg(unix)]
 mod bridge;
 mod diagnostics;
+mod profiles;
 mod ship_draft;
 
 pub use diagnostics::DiagnosticsConfig;
@@ -269,6 +270,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn thread_summary(store: &Store, t: &store::Thread) -> Result<ThreadSummary, EngineError> {
     let session = store.latest_agent_session(&t.id)?;
+    let profile = profiles::profile_ref(store, session.as_ref());
     Ok(ThreadSummary {
         id: t.id.clone(),
         project_id: t.project_id.clone(),
@@ -280,6 +282,7 @@ fn thread_summary(store: &Store, t: &store::Thread) -> Result<ThreadSummary, Eng
         branch: t.branch.clone(),
         archived: t.status == ThreadStatus::Archived,
         parent_thread_id: t.parent_thread_id.clone().map(ThreadId),
+        profile,
     })
 }
 
@@ -562,6 +565,7 @@ impl Engine {
                 label: registered.label,
                 status: registered.adapter.availability().await,
                 remembers_approvals: registered.adapter.remembers_approvals(),
+                supports_profiles: registered.adapter.profile_env().is_some(),
             });
         }
         installed
@@ -805,7 +809,7 @@ impl Engine {
         agent: AgentId,
         base: Option<String>,
     ) -> Result<ThreadSummary, EngineError> {
-        self.create_thread_in_parent(project, agent, base, None)
+        self.create_thread_in_parent(project, agent, base, None, None)
             .await
     }
 
@@ -815,6 +819,7 @@ impl Engine {
         agent: AgentId,
         base: Option<String>,
         parent: Option<String>,
+        profile_id: Option<String>,
     ) -> Result<ThreadSummary, EngineError> {
         let registered = self.registration(&agent)?;
         match registered.adapter.availability().await {
@@ -837,6 +842,7 @@ impl Engine {
         lock(&self.inner.guard)
             .try_check(Path::new(&project.path))
             .map_err(|e| EngineError(e.to_string()))?;
+        let profile_id = self.resolve_profile(&project.id, &agent, profile_id.as_deref())?;
         let worktree = if let Some(base) = base {
             let path = PathBuf::from(&project.path);
             let home = self.inner.home.clone();
@@ -864,7 +870,7 @@ impl Engine {
         let result = {
             let mut store = lock(&self.inner.store);
             store
-                .create_thread_with_session(
+                .create_thread_with_profile(
                     &project.id,
                     NewThread {
                         title: NEW_THREAD_TITLE,
@@ -876,21 +882,14 @@ impl Engine {
                         parent_thread_id: None,
                     },
                     &agent,
+                    profile_id.as_deref(),
                 )
                 .map_err(EngineError::from)
-                .map(|thread| ThreadSummary {
-                    id: thread.id,
-                    project_id: thread.project_id,
-                    title: thread.title,
-                    agent: agent.clone(),
-                    model: String::new(),
-                    branch: thread.branch,
-                    archived: false,
-                    parent_thread_id: None,
-                })
+                .and_then(|thread| thread_summary(&store, &thread))
         };
         match result {
             Ok(summary) => {
+                self.remember_profile(&project.id, &agent, profile_id.as_deref())?;
                 if let Some(worktree) = worktree {
                     let project_path = PathBuf::from(&project.path);
                     let path = worktree.path.clone();
@@ -1358,6 +1357,17 @@ impl Engine {
     ) -> Result<HandoffDraft, EngineError> {
         let (thread, session, _) = self.thread_session(id)?;
         self.check_handoff_target(&thread, &session, &target)?;
+        self.handoff_draft(id, &session, target).await
+    }
+
+    pub(super) async fn handoff_draft(
+        &self,
+        id: &ThreadId,
+        session: &store::AgentSession,
+        target: AgentId,
+    ) -> Result<HandoffDraft, EngineError> {
+        let thread = lock(&self.inner.store).get_thread(id)?;
+        let session = session.clone();
         let snapshot = self.load_thread(id)?;
         let messages: Vec<&str> = snapshot
             .turns
@@ -1533,7 +1543,19 @@ impl Engine {
                 registered.label
             )));
         }
-        lock(&self.inner.store).switch_agent(id, &target)?;
+        {
+            let supports = registered.adapter.profile_env().is_some();
+            let mut store = lock(&self.inner.store);
+            let preferred = store.last_profile_of_agent(id, &target)?;
+            let profile = profiles::resolve_preferred(
+                &store,
+                supports,
+                &thread.project_id,
+                &target,
+                preferred,
+            )?;
+            store.switch_agent(id, &target, profile.as_deref())?;
+        }
         let previous = self.inner.sessions.lock().await.remove(id);
         drop(previous);
         self.start_turn(id, UserInput::Text { text }, running).await
@@ -1983,6 +2005,7 @@ impl Engine {
             .map_err(|d| EngineError(d.to_string()))?;
         let registered = self.registration(&session.agent)?;
         let passthrough = self.passthrough_names(registered.adapter.passthrough())?;
+        let profile_dir = self.profile_dir(registered, session)?;
         // Bound before the agent starts; dropped (and removed) if the open fails.
         #[cfg(unix)]
         let (bridge, bridge_error) = match bridge::Bridge::open(&self.inner, &thread.id) {
@@ -2000,6 +2023,7 @@ impl Engine {
                 session.external_session_id.as_deref(),
                 &passthrough,
                 mcp,
+                profile_dir.as_deref(),
             ),
         )
         .await
@@ -2028,6 +2052,18 @@ impl Engine {
             .await
             .insert(thread.id.clone(), live.clone());
         Ok(live)
+    }
+
+    /// The folder the session's profile names; refuses (nothing starts) when the profile was removed.
+    fn profile_dir(
+        &self,
+        registered: &Registration,
+        session: &store::AgentSession,
+    ) -> Result<Option<PathBuf>, EngineError> {
+        if registered.adapter.profile_env().is_none() {
+            return Ok(None);
+        }
+        profiles::dir_for_session(&lock(&self.inner.store), session, registered.label)
     }
 
     fn passthrough_names(

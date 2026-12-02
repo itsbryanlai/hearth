@@ -73,6 +73,7 @@ impl AgentAdapter for BenchAgent {
         _resume_id: Option<&'a str>,
         _passthrough: &'a [String],
         _mcp: Option<&'a McpServerSpec>,
+        _profile_dir: Option<&'a Path>,
     ) -> AgentFuture<'a, Result<OpenSession, String>> {
         Box::pin(async move {
             Ok(OpenSession {
