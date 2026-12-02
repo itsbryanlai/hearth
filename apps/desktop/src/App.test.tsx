@@ -76,7 +76,7 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     turnDiffFile: vi.fn<Ipc["turnDiffFile"]>(async () => null),
     archiveThread: vi.fn<Ipc["archiveThread"]>(async () => ({ ...THREAD, archived: true })),
     restoreThread: vi.fn<Ipc["restoreThread"]>(async () => THREAD),
-    cleanupPath: vi.fn<Ipc["cleanupPath"]>(async () => null),
+    cleanupState: vi.fn<Ipc["cleanupState"]>(async () => null),
     removeThreadWorktree: vi.fn(async (): Promise<RemoveWorktreeOutcome> => ({ kind: "done" })),
     deleteThreadBranch: vi.fn(async (): Promise<DeleteBranchOutcome> => ({ kind: "done", tip: "abc123" })),
     listThreadModels: vi.fn(async (): Promise<ThreadModels> => ({ choices: [], selected: null, current: null })),
@@ -607,7 +607,7 @@ test("archived worktree cleanup requires explicit confirmation", async () => {
   const { ipc } = fakeIpc({ thread, lastSeq: 0, turns: [] });
   ipc.listThreads.mockResolvedValue([thread]);
   ipc.archiveThread.mockResolvedValue({ ...thread, archived: true });
-  ipc.cleanupPath.mockResolvedValue("/tmp/example/tree");
+  ipc.cleanupState.mockResolvedValue({ path: "/tmp/example/tree", worktreeRemoved: false, branchDeleted: false });
   await openThread(ipc);
   pickMenu("More actions", "Archive thread");
   await screen.findByRole("button", { name: "Restore" });
@@ -620,13 +620,48 @@ test("archived worktree cleanup requires explicit confirmation", async () => {
   await vi.waitFor(() => expect(ipc.removeThreadWorktree).toHaveBeenCalledWith("th", false));
 });
 
+async function openCleanup(ipc: ReturnType<typeof fakeIpc>["ipc"], thread: Omit<typeof THREAD, "branch"> & { branch: string | null }) {
+  ipc.listThreads.mockResolvedValue([thread]);
+  ipc.archiveThread.mockResolvedValue({ ...thread, archived: true });
+  await openThread(ipc);
+  pickMenu("More actions", "Archive thread");
+  await screen.findByRole("button", { name: "Restore" });
+  pickMenu("More actions", /Worktree cleanup/);
+  await screen.findByText("Worktree: /tmp/example/tree");
+}
+
+// Fails if Delete branch is clickable while the worktree still exists.
+test("cleanup disables Delete branch until the worktree is removed", async () => {
+  const thread = { ...THREAD, branch: "feature" };
+  const { ipc } = fakeIpc({ thread, lastSeq: 0, turns: [] });
+  ipc.cleanupState.mockResolvedValue({ path: "/tmp/example/tree", worktreeRemoved: false, branchDeleted: false });
+  await openCleanup(ipc, thread);
+  expect((screen.getByRole("button", { name: "Delete branch" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText("Remove the worktree first.")).toBeTruthy();
+});
+
+// Fails if the stale Remove offer returns after the worktree is gone, or Delete branch stays locked.
+test("cleanup after removal drops Remove and enables Delete branch", async () => {
+  const thread = { ...THREAD, branch: "feature" };
+  const { ipc } = fakeIpc({ thread, lastSeq: 0, turns: [] });
+  ipc.cleanupState.mockResolvedValueOnce({ path: "/tmp/example/tree", worktreeRemoved: false, branchDeleted: false });
+  ipc.cleanupState.mockResolvedValue({ path: "/tmp/example/tree", worktreeRemoved: true, branchDeleted: false });
+  ipc.removeThreadWorktree.mockResolvedValueOnce({ kind: "done" });
+  await openCleanup(ipc, thread);
+  fireEvent.click(screen.getByRole("button", { name: "Remove worktree" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
+  await screen.findByText("Removed");
+  expect(screen.queryByRole("button", { name: "Remove worktree" })).toBeNull();
+  expect((screen.getByRole("button", { name: "Delete branch" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 // Fails if a dirty worktree is discarded without the separate danger click, or the file list is hidden.
 test("cleanup of a dirty worktree lists the files and only the danger click discards", async () => {
   const thread = { ...THREAD, branch: "feature" };
   const { ipc } = fakeIpc({ thread, lastSeq: 0, turns: [] });
   ipc.listThreads.mockResolvedValue([thread]);
   ipc.archiveThread.mockResolvedValue({ ...thread, archived: true });
-  ipc.cleanupPath.mockResolvedValue("/tmp/example/tree");
+  ipc.cleanupState.mockResolvedValue({ path: "/tmp/example/tree", worktreeRemoved: false, branchDeleted: false });
   ipc.removeThreadWorktree.mockResolvedValueOnce({ kind: "needsConfirm", files: ["a.txt", "dir/b.txt"], more: 3, hidden: 1 });
   await openThread(ipc);
   pickMenu("More actions", "Archive thread");

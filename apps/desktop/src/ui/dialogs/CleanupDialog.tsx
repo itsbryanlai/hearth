@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ThreadSummary } from "../../ipc/contract";
+import type { CleanupState, ThreadSummary } from "../../ipc/contract";
 import { useApp } from "../../state/context";
 import { Dialog } from "../kit";
 
@@ -7,7 +7,7 @@ type Danger =
   | { kind: "files"; files: string[]; more: number; hidden: number }
   | { kind: "commits"; count: number; tip: string };
 
-type Load = { kind: "loading" } | { kind: "none" } | { kind: "error"; message: string } | { kind: "ready"; path: string };
+type Load = { kind: "loading" } | { kind: "none" } | { kind: "error"; message: string } | ({ kind: "ready" } & CleanupState);
 
 /**
  * Removes an archived thread's worktree or deletes its branch after a second click. If that would
@@ -15,7 +15,7 @@ type Load = { kind: "loading" } | { kind: "none" } | { kind: "error"; message: s
  * only thing that sends `discard`.
  */
 export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onClose: () => void }) {
-  const cleanupPath = useApp((s) => s.cleanupPath);
+  const cleanupState = useApp((s) => s.cleanupState);
   const removeThreadWorktree = useApp((s) => s.removeThreadWorktree);
   const deleteThreadBranch = useApp((s) => s.deleteThreadBranch);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
@@ -25,16 +25,18 @@ export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onCl
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
+  const [reload, setReload] = useState(0);
+
   useEffect(() => {
     let live = true;
-    cleanupPath(thread.id).then(
-      (path) => live && setLoad(path ? { kind: "ready", path } : { kind: "none" }),
+    cleanupState(thread.id).then(
+      (state) => live && setLoad(state ? { kind: "ready", ...state } : { kind: "none" }),
       (e: unknown) => live && setLoad({ kind: "error", message: String(e) }),
     );
     return () => {
       live = false;
     };
-  }, [cleanupPath, thread.id]);
+  }, [cleanupState, thread.id, reload]);
 
   const run = async (discard: boolean) => {
     if (!confirm) return;
@@ -64,6 +66,7 @@ export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onCl
       }
       setDanger(null);
       setConfirm(null);
+      setReload((n) => n + 1);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -144,11 +147,23 @@ export function CleanupDialog({ thread, onClose }: { thread: ThreadSummary; onCl
           <div className="cleanup-opts">
             <div className="cleanup-opt">
               <span><b>Remove worktree</b><span className="d">Deletes the folder. The branch stays.</span></span>
-              <button type="button" className="btn danger sm" aria-label="Remove worktree" onClick={() => { setError(null); setMessage(null); setConfirm("remove"); }}>Remove…</button>
+              {load.worktreeRemoved ? (
+                <span className="d">Removed</span>
+              ) : (
+                <button type="button" className="btn danger sm" aria-label="Remove worktree" onClick={() => { setError(null); setMessage(null); setConfirm("remove"); }}>Remove…</button>
+              )}
             </div>
             <div className="cleanup-opt">
-              <span><b>Delete branch</b><span className="d">Removes {thread.branch} from the repository.</span></span>
-              <button type="button" className="btn danger sm" aria-label="Delete branch" onClick={() => { setError(null); setMessage(null); setConfirm("branch"); }}>Delete…</button>
+              <span>
+                <b>Delete branch</b>
+                <span className="d">Removes {thread.branch} from the repository.</span>
+                {!load.worktreeRemoved ? <span className="d">Remove the worktree first.</span> : null}
+              </span>
+              {load.branchDeleted ? (
+                <span className="d">Deleted</span>
+              ) : (
+                <button type="button" className="btn danger sm" aria-label="Delete branch" disabled={!load.worktreeRemoved} onClick={() => { setError(null); setMessage(null); setConfirm("branch"); }}>Delete…</button>
+              )}
             </div>
           </div>
           {message ? <p role="status">{message}</p> : null}

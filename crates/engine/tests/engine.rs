@@ -1842,6 +1842,28 @@ async fn clean_archive_cleanup_preserves_source_and_history_until_explicit_branc
     );
 }
 
+// Fails if cleanup_state does not read the removal receipt, so the dialog offers finished steps.
+#[tokio::test]
+async fn cleanup_state_tracks_worktree_removal_then_branch_deletion() {
+    let w = world();
+    init_git(&w);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    let thread = engine
+        .create_thread_in(&project.id, AgentId::QwenCode, Some("HEAD".into()))
+        .await
+        .unwrap();
+    engine.archive_thread(&thread.id).await.unwrap();
+    let state = engine.cleanup_state(&thread.id).unwrap().unwrap();
+    assert!(!state.worktree_removed && !state.branch_deleted);
+    engine.remove_thread_worktree(&thread.id, false).unwrap();
+    let state = engine.cleanup_state(&thread.id).unwrap().unwrap();
+    assert!(state.worktree_removed && !state.branch_deleted);
+    engine.delete_thread_branch(&thread.id, false).unwrap();
+    let state = engine.cleanup_state(&thread.id).unwrap().unwrap();
+    assert!(state.worktree_removed && state.branch_deleted);
+}
+
 // Fails if a worktree holding uncommitted work is removed without discard, or discard keeps it.
 #[tokio::test]
 async fn cleanup_asks_before_removing_a_dirty_worktree_and_discard_removes_it() {

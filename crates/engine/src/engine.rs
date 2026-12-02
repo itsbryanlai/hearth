@@ -4,10 +4,10 @@ use crate::agents::{
     AgentItem, AgentSession, AgentStream, EnvPassthrough, Registration, StreamItem,
 };
 use crate::api::{
-    AgentStatus, ApprovalAnswer, DeleteBranchOutcome, EngineError, EventSink, HandoffDraft,
-    InstalledAgent, Project, ProjectRemovalSummary, PullRequest, RemoveWorktreeOutcome, ReviewTurn,
-    ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot, UsageRow,
-    WorktreeInfo, WorktreeReview,
+    AgentStatus, ApprovalAnswer, CleanupState, DeleteBranchOutcome, EngineError, EventSink,
+    HandoffDraft, InstalledAgent, Project, ProjectRemovalSummary, PullRequest,
+    RemoveWorktreeOutcome, ReviewTurn, ThreadEventPayload, ThreadModels, ThreadSnapshot,
+    ThreadSummary, TurnSnapshot, UsageRow, WorktreeInfo, WorktreeReview,
 };
 use crate::coalesce::coalesce;
 use hearth_core::fsguard::FsGuard;
@@ -1561,13 +1561,25 @@ impl Engine {
         self.start_turn(id, UserInput::Text { text }, running).await
     }
 
-    pub fn cleanup_path(&self, id: &ThreadId) -> Result<Option<String>, EngineError> {
+    /// What cleanup has already done for an archived thread, read from the removal receipt.
+    pub fn cleanup_state(&self, id: &ThreadId) -> Result<Option<CleanupState>, EngineError> {
         let store = lock(&self.inner.store);
         let thread = store.get_thread(id)?;
         if thread.status != ThreadStatus::Archived {
             return Err("Archive this thread before cleanup.".into());
         }
-        Ok(thread.worktree_path)
+        let Some(path) = thread.worktree_path else {
+            return Ok(None);
+        };
+        // Receipt: absent = nothing removed; an object = worktree removed; null = branch deleted.
+        let receipt = store.get_setting(&format!("worktree-removal:{}", id.0))?;
+        let branch_deleted = matches!(receipt, Some(Value::Null));
+        let worktree_removed = branch_deleted || receipt.is_some();
+        Ok(Some(CleanupState {
+            path,
+            worktree_removed,
+            branch_deleted,
+        }))
     }
 
     pub fn remove_thread_worktree(
