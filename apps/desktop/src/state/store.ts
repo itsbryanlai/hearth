@@ -189,6 +189,26 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       }
     };
 
+    // After profiles are saved the engine may report a thread's profile as
+    // renamed or removed; take only that field so other local changes stay.
+    const refreshThreadProfiles = async () => {
+      try {
+        const projects = get().projects;
+        const lists = await Promise.all(projects.map((p) => ipc.listThreads(p.id)));
+        const fresh = new Map(lists.flat().map((t) => [t.id, t.profile]));
+        set((s) => ({
+          threads: Object.fromEntries(
+            Object.entries(s.threads).map(([pid, ts]) => [
+              pid,
+              ts.map((t) => (fresh.has(t.id) ? { ...t, profile: fresh.get(t.id) ?? null } : t)),
+            ]),
+          ),
+        }));
+      } catch (e) {
+        fail(e);
+      }
+    };
+
     const flush = () => {
       frameScheduled = false;
       if (buffer.length === 0) return;
@@ -345,7 +365,11 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       turnDiffFile: (threadId, turnId, fileId) => ipc.turnDiffFile(threadId, turnId, fileId),
       draftHandoff: (threadId, target) => ipc.draftHandoff(threadId, target),
       agentProfiles: (agent) => ipc.agentProfiles(agent),
-      saveAgentProfiles: (agent, profiles, defaultProfile) => ipc.saveAgentProfiles(agent, profiles, defaultProfile),
+      saveAgentProfiles: async (agent, profiles, defaultProfile) => {
+        const saved = await ipc.saveAgentProfiles(agent, profiles, defaultProfile);
+        await refreshThreadProfiles();
+        return saved;
+      },
       draftProfileSwitch: (threadId, profileId) => ipc.draftProfileSwitch(threadId, profileId),
       worktreeInfo: (projectId) => ipc.worktreeInfo(projectId),
       cleanupState: (threadId) => ipc.cleanupState(threadId),
