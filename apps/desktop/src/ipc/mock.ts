@@ -78,7 +78,8 @@ function scriptedTurn(): { before: AgentEvent[]; after: (d: ApprovalDecision) =>
 /** In-memory backend for `pnpm dev` in a browser and for tests. */
 export function createMockIpc(options: Options = {}): Ipc {
   const schedule = options.schedule ?? ((step) => void setTimeout(step, 15));
-  let nextId = 1;
+  // The demo seeds th1-th3; its new ids start past them so a created thread never opens a seeded one.
+  let nextId = options.demo ? 100 : 1;
   const id = (prefix: string) => `${prefix}${nextId++}`;
 
   const projects: Project[] = [{ id: "p1", name: "demo", path: "/work/demo" }];
