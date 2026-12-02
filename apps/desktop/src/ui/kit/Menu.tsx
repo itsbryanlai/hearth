@@ -3,7 +3,7 @@ import { Icon } from "./Icon";
 
 const CloseMenu = createContext<() => void>(() => {});
 
-export function Menu({ trigger, className, children }: { trigger: ReactNode; className?: string; children: ReactNode }) {
+export function Menu({ trigger, className, align = "start", children }: { trigger: ReactNode; className?: string; align?: "start" | "end"; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -30,7 +30,7 @@ export function Menu({ trigger, className, children }: { trigger: ReactNode; cla
       </button>
       {open ? (
         <CloseMenu.Provider value={() => setOpen(false)}>
-          <div className="pop" role="menu">{children}</div>
+          <div className="pop" role="menu" data-align={align}>{children}</div>
         </CloseMenu.Provider>
       ) : null}
     </div>

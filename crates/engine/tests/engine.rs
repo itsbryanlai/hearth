@@ -1142,6 +1142,22 @@ async fn worktree_review_rejects_source_object_alternates() {
     assert!(!w.db.parent().unwrap().join("snapshots").exists());
 }
 
+// Fails if a project whose folder was removed shows the raw guard error instead of the restore/remove sentence.
+#[test]
+fn worktree_info_says_the_folder_is_gone_when_the_project_folder_was_removed() {
+    let w = world();
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let project = engine.add_project(w.project.to_str().unwrap()).unwrap();
+    std::fs::remove_dir_all(&w.project).unwrap();
+    let err = engine.worktree_info(&project.id).unwrap_err().to_string();
+    assert!(
+        err.starts_with("The folder for this project no longer exists:")
+            && err.contains(w.project.to_str().unwrap())
+            && err.contains("Remove from Hearth"),
+        "{err}"
+    );
+}
+
 // Fails if creation skips home-configured hooks, changes the source, loses its base, or reopens external metadata.
 #[tokio::test]
 async fn worktree_persists_and_reopens_with_the_source_untouched() {
