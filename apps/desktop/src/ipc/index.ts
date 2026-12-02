@@ -4,5 +4,5 @@ import { createTauriIpc } from "./tauri";
 
 /** The Tauri backend inside the app, the in-memory mock in a plain browser. */
 export function createDefaultIpc(): Ipc {
-  return "__TAURI_INTERNALS__" in window ? createTauriIpc() : createMockIpc();
+  return "__TAURI_INTERNALS__" in window ? createTauriIpc() : createMockIpc({ demo: true });
 }
