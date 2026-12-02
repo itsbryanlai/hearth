@@ -4806,7 +4806,9 @@ async fn profile_removed_thread_refuses_to_send_and_spawns_nothing() {
     );
     assert!(spawn_log(&w).is_empty());
     let summary = engine.load_thread(&thread.id).unwrap().thread;
-    assert_eq!(summary.profile.unwrap().label, "Removed profile");
+    let profile = summary.profile.unwrap();
+    assert_eq!(profile.label, "Removed profile");
+    assert!(profile.removed);
 }
 
 // Fails if an agent without the capability is offered profiles or is ever handed a profile folder.

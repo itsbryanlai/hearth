@@ -63,6 +63,9 @@ export type AppState = {
   turnDiffFiles: Ipc["turnDiffFiles"];
   turnDiffFile: Ipc["turnDiffFile"];
   draftHandoff: Ipc["draftHandoff"];
+  agentProfiles: Ipc["agentProfiles"];
+  saveAgentProfiles: Ipc["saveAgentProfiles"];
+  draftProfileSwitch: Ipc["draftProfileSwitch"];
   openChangesAt(threadId: string, turnIndex: number, path: string): void;
   /** Recounts the thread's changes; one request at a time per thread, and a result older than a newer request is dropped. */
   refreshDiffStat(threadId: string): Promise<void>;
@@ -72,7 +75,8 @@ export type AppState = {
   /** Removes the project from Hearth and drops it, its threads and their transcripts from the sidebar. Throws on refusal. */
   removeProject(projectId: string): Promise<void>;
   worktreeInfo(projectId: string): Promise<{ isGit: boolean; base: string | null; reason: string | null }>;
-  createThread(projectId: string, agent: AgentId, base: string | null, parent?: string | null): Promise<string | null>;
+  /** `profileId`: undefined = the project's last or the default, "" = the agent's own login, else a profile id. */
+  createThread(projectId: string, agent: AgentId, base: string | null, parent?: string | null, profileId?: string): Promise<string | null>;
   selectThread(threadId: string): Promise<void>;
   setArchived(threadId: string, archived: boolean): Promise<void>;
   cleanupPath(threadId: string): Promise<string | null>;
@@ -93,6 +97,8 @@ export type AppState = {
   send(text: string): Promise<void>;
   /** Switches the active thread to `target` with the edited preamble; true once started. */
   startHandoff(target: AgentId, text: string): Promise<boolean>;
+  /** Continues the active thread under another profile (null = the default login) with the edited preamble; true once started. */
+  startProfileSwitch(profileId: string | null, text: string): Promise<boolean>;
   answerApproval(approvalId: string, decision: ApprovalDecision): Promise<void>;
   cancel(): Promise<void>;
   /** Applies every buffered event now. The frame callback calls this; tests may too. */
@@ -339,6 +345,9 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       turnDiffFiles: (threadId, turnId) => ipc.turnDiffFiles(threadId, turnId),
       turnDiffFile: (threadId, turnId, fileId) => ipc.turnDiffFile(threadId, turnId, fileId),
       draftHandoff: (threadId, target) => ipc.draftHandoff(threadId, target),
+      agentProfiles: (agent) => ipc.agentProfiles(agent),
+      saveAgentProfiles: (agent, profiles, defaultProfile) => ipc.saveAgentProfiles(agent, profiles, defaultProfile),
+      draftProfileSwitch: (threadId, profileId) => ipc.draftProfileSwitch(threadId, profileId),
       worktreeInfo: (projectId) => ipc.worktreeInfo(projectId),
       cleanupPath: (threadId) => ipc.cleanupPath(threadId),
       removeThreadWorktree: (threadId, discard) => ipc.removeThreadWorktree(threadId, discard),
@@ -361,9 +370,9 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       draftPullRequest: (threadId) => ipc.draftPullRequest(threadId),
       cancelShipDraft: (threadId) => ipc.cancelShipDraft(threadId),
       openPr: (threadId, title, body) => ipc.openPr(threadId, title, body),
-      async createThread(projectId, agent, base, parent) {
+      async createThread(projectId, agent, base, parent, profileId) {
         try {
-          const thread = await ipc.createThread(projectId, agent, base, parent);
+          const thread = await (profileId === undefined ? ipc.createThread(projectId, agent, base, parent) : ipc.createThread(projectId, agent, base, parent, profileId));
           set((s) => ({
             threads: { ...s.threads, [projectId]: [...(s.threads[projectId] ?? []), thread] },
             transcripts: { ...s.transcripts, [thread.id]: emptyTranscript },
@@ -481,6 +490,31 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
         setTranscript(threadId, (t) => addUserMessage(t, body));
         try {
           const summary = await ipc.startHandoff(threadId, target, body);
+          set((s) => {
+            const modelPickers = { ...s.modelPickers };
+            delete modelPickers[threadId];
+            return {
+              modelPickers,
+              threads: {
+                ...s.threads,
+                [summary.projectId]: (s.threads[summary.projectId] ?? []).map((t) => (t.id === summary.id ? summary : t)),
+              },
+            };
+          });
+          return true;
+        } catch (e) {
+          setTranscript(threadId, (t) => ({ ...t, running: false }));
+          fail(e);
+          return false;
+        }
+      },
+      async startProfileSwitch(profileId, text) {
+        const threadId = get().activeThreadId;
+        const body = text.trim();
+        if (!threadId || get().archivePending[threadId] || Object.values(get().threads).flat().find((t) => t.id === threadId)?.archived || body === "" || get().transcripts[threadId]?.running || modelPickerBusy(get().modelPickers[threadId])) return false;
+        setTranscript(threadId, (t) => addUserMessage(t, body));
+        try {
+          const summary = await ipc.startProfileSwitch(threadId, profileId, body);
           set((s) => {
             const modelPickers = { ...s.modelPickers };
             delete modelPickers[threadId];

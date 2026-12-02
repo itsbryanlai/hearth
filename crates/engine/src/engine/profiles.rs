@@ -60,13 +60,13 @@ pub(super) fn profile_ref(
 ) -> Option<ProfileRef> {
     let session = session?;
     let id = session.profile_id.as_ref()?;
-    let label = load_profiles(store, &session.agent)
+    let found = load_profiles(store, &session.agent)
         .into_iter()
-        .find(|p| &p.id == id)
-        .map_or_else(|| REMOVED_LABEL.to_owned(), |p| p.label);
+        .find(|p| &p.id == id);
     Some(ProfileRef {
         id: id.clone(),
-        label,
+        removed: found.is_none(),
+        label: found.map_or_else(|| REMOVED_LABEL.to_owned(), |p| p.label),
     })
 }
 
