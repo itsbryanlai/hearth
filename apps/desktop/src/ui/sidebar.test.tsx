@@ -41,6 +41,7 @@ test("a thread with an unanswered approval shows needs approval", async () => {
         model: "opus",
         input: { kind: "text" as const, text: "go" },
         events: [{ kind: "approval.request" as const, request: { id: "a", tool: "Read", title: "Read file", detail: "", options: [] } }],
+        approvals: [],
       }],
     };
   };

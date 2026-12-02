@@ -204,7 +204,10 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
           const t = transcripts[p.threadId];
           if (t) {
             const labeled = p.model === undefined ? t : labelActiveReply(t, p.model);
-            transcripts[p.threadId] = applyEvent(labeled, p.event);
+            const applied = applyEvent(labeled, p.event);
+            transcripts[p.threadId] = p.approvalAnswer
+              ? answerApprovalBlock(applied, p.approvalAnswer.approvalId, p.approvalAnswer.decision)
+              : applied;
           }
         }
         const updatedModels = models;

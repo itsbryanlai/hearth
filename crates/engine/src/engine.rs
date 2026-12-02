@@ -4,8 +4,8 @@ use crate::agents::{
     AgentItem, AgentSession, AgentStream, EnvPassthrough, Registration, StreamItem,
 };
 use crate::api::{
-    AgentStatus, DeleteBranchOutcome, EngineError, EventSink, HandoffDraft, InstalledAgent,
-    Project, ProjectRemovalSummary, PullRequest, RemoveWorktreeOutcome, ReviewTurn,
+    AgentStatus, ApprovalAnswer, DeleteBranchOutcome, EngineError, EventSink, HandoffDraft,
+    InstalledAgent, Project, ProjectRemovalSummary, PullRequest, RemoveWorktreeOutcome, ReviewTurn,
     ThreadEventPayload, ThreadModels, ThreadSnapshot, ThreadSummary, TurnSnapshot, UsageRow,
     WorktreeInfo, WorktreeReview,
 };
@@ -1291,12 +1291,13 @@ impl Engine {
             match turn.turn.role {
                 TurnRole::User => {
                     if let Some(previous) = pending_user.replace(turn) {
-                        turns.push(snapshot_turn(previous, None));
+                        turns.push(snapshot_turn(&store, previous, None));
                     }
                 }
                 TurnRole::Assistant => {
                     last_seq += turn.events.len() as u64;
                     turns.push(snapshot_turn(
+                        &store,
                         turn,
                         pending_user.take().and_then(|user| user.turn.input),
                     ));
@@ -1304,7 +1305,7 @@ impl Engine {
             }
         }
         if let Some(user) = pending_user {
-            turns.push(snapshot_turn(user, None));
+            turns.push(snapshot_turn(&store, user, None));
         }
         Ok(ThreadSnapshot {
             thread: summary,
@@ -2137,7 +2138,16 @@ impl Engine {
     }
 }
 
-fn snapshot_turn(turn: store::LoadedTurn, input: Option<UserInput>) -> TurnSnapshot {
+fn snapshot_turn(store: &Store, turn: store::LoadedTurn, input: Option<UserInput>) -> TurnSnapshot {
+    let approvals = store
+        .list_approvals(&turn.turn.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(request, decision)| ApprovalAnswer {
+            approval_id: request.id,
+            decision,
+        })
+        .collect();
     TurnSnapshot {
         turn_id: turn.turn.id,
         agent: turn.agent,
@@ -2146,6 +2156,7 @@ fn snapshot_turn(turn: store::LoadedTurn, input: Option<UserInput>) -> TurnSnaps
             text: String::new(),
         }),
         events: turn.events.into_iter().map(|event| event.event).collect(),
+        approvals,
     }
 }
 
@@ -2475,6 +2486,10 @@ async fn flush(
             }
         }
     }
+    // Recorded before anything is emitted, so a reload never sees a request without its answer.
+    for request in &auto_answered {
+        let _ = lock(&inner.store).record_approval(turn, request, ApprovalDecision::AllowOnce);
+    }
     if last && !state.ended && !events.iter().any(is_turn_end) {
         // The stream is over. The UI waits for a `turn.end`; an error ends the turn too.
         if !state.errored
@@ -2504,6 +2519,7 @@ async fn flush(
         if let Some(end_index) = events.iter().position(is_turn_end) {
             let earlier = events.drain(..end_index).collect();
             let mut payloads = persist(inner, thread, turn, earlier);
+            mark_auto_answered(&mut payloads, &auto_answered);
             if let Some(first) = payloads.first_mut() {
                 first.model = state.model.take();
             }
@@ -2519,6 +2535,7 @@ async fn flush(
         }
     }
     let mut payloads = persist(inner, thread, turn, events);
+    mark_auto_answered(&mut payloads, &auto_answered);
     if let Some(first) = payloads.first_mut() {
         first.model = state.model.take();
     }
@@ -2542,11 +2559,24 @@ async fn flush(
         inner.sink.emit(p);
     }
     for request in auto_answered {
-        let _ = lock(&inner.store).record_approval(turn, &request, ApprovalDecision::AllowOnce);
         let _ = live
             .process
             .answer_approval(&request, ApprovalDecision::AllowOnce)
             .await;
+    }
+}
+
+/// Tells the UI which requests Hearth already answered, so it shows them answered.
+fn mark_auto_answered(payloads: &mut [ThreadEventPayload], answered: &[ApprovalRequest]) {
+    for payload in payloads {
+        if let AgentEvent::ApprovalRequest { request } = &payload.event
+            && answered.iter().any(|a| a.id == request.id)
+        {
+            payload.approval_answer = Some(ApprovalAnswer {
+                approval_id: request.id.clone(),
+                decision: ApprovalDecision::AllowOnce,
+            });
+        }
     }
 }
 
@@ -2598,6 +2628,7 @@ fn persist(
                 seq,
                 model: None,
                 event: e.event,
+                approval_answer: None,
             }
         })
         .collect()

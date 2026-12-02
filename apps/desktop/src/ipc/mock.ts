@@ -92,6 +92,7 @@ export function createMockIpc(options: Options = {}): Ipc {
             { kind: "text.delta", text: "It is a timing race in the session refresh." },
             { kind: "turn.end", stopReason: "endTurn" },
           ],
+          approvals: [],
         },
       ],
     ],
@@ -276,7 +277,7 @@ export function createMockIpc(options: Options = {}): Ipc {
       if (running.has(threadId)) throw new Error("a turn is already running");
       const turnId = id("turn");
       const list = turns.get(threadId) ?? [];
-      list.push({ turnId, agent: thread.agent, model: thread.model, input, events: [] });
+      list.push({ turnId, agent: thread.agent, model: thread.model, input, events: [], approvals: [] });
       turns.set(threadId, list);
       const script = scriptedTurn();
       const run: { cancelled: boolean; resume?: (d: ApprovalDecision) => void } = { cancelled: false };

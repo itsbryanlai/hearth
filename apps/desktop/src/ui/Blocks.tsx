@@ -123,11 +123,16 @@ function ApprovalCard({
   const ANSWERED = { allowOnce: "Allowed once", allowForThread: "Allowed for this thread", deny: "Denied" } as const;
   return (
     <div
-      className={answer === undefined ? "block approval" : "block approval done"}
+      className={answer === undefined && !block.expired ? "block approval" : "block approval done"}
       role="group"
       aria-label={`Approval: ${request.title}`}
     >
-      {answer === undefined || answered === undefined ? (
+      {answer === undefined && block.expired ? (
+        <>
+          <div className="eyebrow">No answer recorded · {request.tool}</div>
+          <p className="q small">{request.title}</p>
+        </>
+      ) : answer === undefined || answered === undefined ? (
         <>
           <div className="eyebrow">Waiting for your approval · {request.tool}</div>
           <p className="q">{request.title}</p>

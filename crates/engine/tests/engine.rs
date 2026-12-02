@@ -3846,16 +3846,48 @@ async fn handoff_claude_auto_allows_only_hearths_exact_tools_and_shows_it() {
                 "{tool}: {}",
                 request.title
             );
+            // Fails if the UI is not told the engine answered: the card would keep its buttons.
+            let signal = seen
+                .iter()
+                .find_map(|p| p.approval_answer.clone())
+                .unwrap_or_else(|| panic!("{tool}: no live answer signal"));
+            assert_eq!(signal.approval_id, request.id, "{tool}");
+            assert_eq!(signal.decision, ApprovalDecision::AllowOnce, "{tool}");
+            // Fails if the snapshot drops decisions: after a reload the card would ask again.
+            let snapshot = engine.load_thread(&thread).unwrap();
+            let decided: Vec<_> = snapshot
+                .turns
+                .iter()
+                .flat_map(|t| t.approvals.iter())
+                .map(|a| (a.approval_id.clone(), a.decision))
+                .collect();
+            assert_eq!(
+                decided,
+                vec![(request.id.clone(), ApprovalDecision::AllowOnce)],
+                "{tool}"
+            );
         } else {
             let seen = until(&mut rx, is_approval).await;
             let request = approval_in(&seen);
             assert!(!request.title.contains("allowed automatically"), "{tool}");
+            assert!(seen.iter().all(|p| p.approval_answer.is_none()), "{tool}");
             // Still waiting for the user: answering is what lets the turn end.
             engine
                 .answer_approval(&thread, &request.id, ApprovalDecision::AllowOnce)
                 .await
                 .unwrap();
             until(&mut rx, is_end).await;
+            // Fails if a user's own answer is missing from the snapshot.
+            let snapshot = engine.load_thread(&thread).unwrap();
+            assert!(
+                snapshot
+                    .turns
+                    .iter()
+                    .flat_map(|t| t.approvals.iter())
+                    .any(|a| a.approval_id == request.id
+                        && a.decision == ApprovalDecision::AllowOnce),
+                "{tool}"
+            );
         }
     }
 }
