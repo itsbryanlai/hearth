@@ -17,3 +17,5 @@
 ^https?://[A-Za-z0-9.-]+\.invalid($|[/:])
 # Production prefix literal for building the pull-request link handed to the browser.
 ^https://github\.com/$
+# SVG XML namespace name in the app icon source (an identifier, never fetched).
+^http://www\.w3\.org/2000/svg$
