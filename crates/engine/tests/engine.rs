@@ -3405,23 +3405,15 @@ async fn mcp_thread_info_reports_branch_and_uncommitted_changes_in_the_repo() {
         std::fs::write(checkout.join("staged"), "s").unwrap();
         git_in(&checkout, &["add", "staged"]);
         std::fs::write(checkout.join("loose"), "u").unwrap();
-        let branch = git_in(&checkout, &["symbolic-ref", "--short", "HEAD"]);
+        let on_branch = git_in(&checkout, &["symbolic-ref", "--short", "HEAD"]);
         if detach {
             git_in(&checkout, &["checkout", "-q", "--detach"]);
         }
-        let ready = report_ready_when_offered(&adapter, None);
-        let (sent, ()) = tokio::join!(engine.send_message(&thread, say("count")), ready);
-        sent.unwrap();
-        let spec = adapter.offered.lock().unwrap()[0].clone();
-        let reply = ask_bridge(&spec, None, "thread_info").await;
-        assert_eq!(reply["ok"], true, "{reply}");
-        let info = &reply["result"];
+        let expected = (!detach).then_some(on_branch);
+        let spec = in_repo_session(&engine, &adapter, &thread).await;
+        let info = thread_info_of(&spec).await;
         assert!(info["worktree_path"].is_null());
-        if detach {
-            assert!(info["branch"].is_null(), "{info}");
-        } else {
-            assert_eq!(info["branch"], branch.as_str());
-        }
+        assert_eq!(info["branch"].as_str().map(str::to_owned), expected);
         let mut files: Vec<(String, String)> = info["changed_files"]
             .as_array()
             .unwrap()
@@ -3438,6 +3430,42 @@ async fn mcp_thread_info_reports_branch_and_uncommitted_changes_in_the_repo() {
             .map(|(p, s)| (p.to_owned(), s.to_owned()));
         assert_eq!(files, want, "{info}");
     }
+}
+
+async fn in_repo_session(
+    engine: &Engine,
+    adapter: &McpRecording,
+    thread: &ThreadId,
+) -> McpServerSpec {
+    let ready = report_ready_when_offered(adapter, None);
+    let (sent, ()) = tokio::join!(engine.send_message(thread, say("count")), ready);
+    sent.unwrap();
+    adapter.offered.lock().unwrap()[0].clone()
+}
+
+async fn thread_info_of(spec: &McpServerSpec) -> serde_json::Value {
+    let reply = ask_bridge(spec, None, "thread_info").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+// Fails if thread_info runs git in a folder the file-access guard refuses
+// (here the project path now resolves somewhere else).
+#[tokio::test]
+async fn mcp_thread_info_is_null_when_the_guard_refuses_the_checkout() {
+    let w = world();
+    let (engine, adapter, thread, checkout, _rx) =
+        mcp_engine_in(&w, &["acp-cancel.jsonl"], None).await;
+    std::fs::write(checkout.join("loose"), "u").unwrap();
+    let spec = in_repo_session(&engine, &adapter, &thread).await;
+    let moved = checkout.with_extension("moved");
+    std::fs::rename(&checkout, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &checkout).unwrap();
+    let info = thread_info_of(&spec).await;
+    assert!(
+        info["branch"].is_null() && info["changed_files"].is_null(),
+        "{info}"
+    );
 }
 
 // Fails if thread_info does not report the thread's worktree, branch and changed file,

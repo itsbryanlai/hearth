@@ -202,34 +202,44 @@ fn refuse_operation_in_progress(cwd: &Path, home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The checkout's branch name; `None` when HEAD is detached or Git cannot answer.
-pub fn current_branch_or_none(cwd: &Path, home: &Path) -> Option<String> {
-    git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .ok()
-        .filter(|b| !b.is_empty())
+/// The command that prints the checkout's branch (empty output or failure: detached).
+/// The caller runs it, so it can bound the wait. A repo-configured fsmonitor program
+/// is switched off: the repo config is writable by the agent.
+pub fn current_branch_command(cwd: &Path, home: &Path) -> Command {
+    let mut command = local_command(cwd, home);
+    command.args([
+        "-c",
+        "core.fsmonitor=false",
+        "symbolic-ref",
+        "--quiet",
+        "--short",
+        "HEAD",
+    ]);
+    command
 }
 
-/// Uncommitted changes in the checkout as `(status, path)`: staged, unstaged and
-/// untracked (not ignored). Status is one letter as in a worktree diff: `A` (also
-/// untracked), `M` or `D`; a rename is its old path `D` and new path `A`.
-/// Read-only: takes no optional index lock.
-pub fn uncommitted_changes(cwd: &Path, home: &Path) -> Result<Vec<(String, String)>, String> {
-    let output = local_command(cwd, home)
-        .args([
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-        ])
-        .output()
-        .map_err(|e| format!("Cannot run Git: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
+/// The command that lists uncommitted changes (staged, unstaged, untracked and not
+/// ignored); read-only (no optional index lock) and with fsmonitor switched off.
+pub fn uncommitted_changes_command(cwd: &Path, home: &Path) -> Command {
+    let mut command = local_command(cwd, home);
+    command.args([
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+    ]);
+    command
+}
+
+/// Parses the output of [`uncommitted_changes_command`] into `(status, path)`.
+/// Status is one letter as in a worktree diff: `A` (also untracked), `M`, `D`.
+pub fn parse_uncommitted_changes(stdout: &[u8]) -> Vec<(String, String)> {
     let mut files = Vec::new();
-    for record in output.stdout.split(|b| *b == 0) {
+    for record in stdout.split(|b| *b == 0) {
         if record.len() < 4 {
             continue;
         }
@@ -242,7 +252,7 @@ pub fn uncommitted_changes(cwd: &Path, home: &Path) -> Result<Vec<(String, Strin
         };
         files.push((status.to_owned(), path));
     }
-    Ok(files)
+    files
 }
 
 pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
