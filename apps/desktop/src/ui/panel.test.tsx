@@ -116,3 +116,17 @@ test("model choices are disabled while the turn runs", async () => {
   fireEvent.click(sonnet);
   expect(setThreadModel).not.toHaveBeenCalled();
 });
+
+// Fails if Esc inside the review panel does nothing, or focus drops to the page when it closes.
+test("Esc closes the review panel and returns focus to the button that opened it", async () => {
+  setup();
+  await open();
+  const opener = screen.getByRole("button", { name: /Changes/ });
+  opener.focus();
+  fireEvent.click(opener);
+  const tab = await screen.findByRole("tab", { name: "Changes" });
+  tab.focus();
+  fireEvent.keyDown(tab, { key: "Escape" });
+  expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});

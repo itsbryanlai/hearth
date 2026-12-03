@@ -73,3 +73,43 @@ test("fails if a menu stays open after an outside click or after choosing an ite
   expect(chosen).toBe(1);
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+import { RadioGroup } from "./index";
+
+function Opts() {
+  const [v, setV] = useState("a");
+  return (
+    <RadioGroup label="Pick">
+      {["a", "b", "c"].map((o) => (
+        <button key={o} type="button" role="radio" aria-checked={v === o} disabled={o === "b"} onClick={() => setV(o)}>{o}</button>
+      ))}
+    </RadioGroup>
+  );
+}
+
+test("fails if arrows do nothing in a radio group, skip no disabled option, or every option is a Tab stop", () => {
+  render(<Opts />);
+  const radios = screen.getAllByRole("radio");
+  expect([radios[0]!.tabIndex, radios[2]!.tabIndex]).toEqual([0, -1]);
+  radios[0]!.focus();
+  fireEvent.keyDown(radios[0]!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(radios[2]);
+  expect(radios[2]!.getAttribute("aria-checked")).toBe("true");
+  expect([radios[0]!.tabIndex, radios[2]!.tabIndex]).toEqual([-1, 0]);
+  fireEvent.keyDown(radios[2]!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(radios[0]);
+});
+
+test("fails if opening a menu does not focus its first item, arrows do not move, or Esc leaves focus off the trigger", () => {
+  render(<Menu trigger="More"><MenuItem onSelect={() => {}}>One</MenuItem><MenuItem onSelect={() => {}}>Two</MenuItem></Menu>);
+  const trigger = screen.getByRole("button", { name: "More" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const [one, two] = screen.getAllByRole("menuitem");
+  expect(document.activeElement).toBe(one);
+  fireEvent.keyDown(one!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(two);
+  fireEvent.keyDown(two!, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});

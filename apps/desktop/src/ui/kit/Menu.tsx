@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Icon } from "./Icon";
 
 const CloseMenu = createContext<() => void>(() => {});
@@ -6,6 +6,7 @@ const CloseMenu = createContext<() => void>(() => {});
 export function Menu({ trigger, className, align = "start", children }: { trigger: ReactNode; className?: string; align?: "start" | "end"; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const items = () => [...(root.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
 
   useEffect(() => {
     if (!open) return;
@@ -17,14 +18,38 @@ export function Menu({ trigger, className, align = "start", children }: { trigge
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
+    items()[0]?.focus();
+    const trigger = root.current?.querySelector<HTMLElement>("[aria-haspopup]");
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
+      // The menu's items are gone; if focus fell to the page, give it back to the trigger.
+      const active = document.activeElement;
+      if (!active || active === document.body) trigger?.focus();
     };
   }, [open]);
 
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (!open) return;
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      setOpen(false);
+      return;
+    }
+    const all = items();
+    const i = all.indexOf(document.activeElement as HTMLElement);
+    let next: number;
+    if (e.key === "ArrowDown") next = (i + 1) % all.length;
+    else if (e.key === "ArrowUp") next = (i - 1 + all.length) % all.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = all.length - 1;
+    else return;
+    e.preventDefault();
+    all[next]?.focus();
+  };
+
   return (
-    <div className="menu" ref={root}>
+    <div className="menu" ref={root} onKeyDown={onKeyDown}>
       <button type="button" className={className ?? "btn"} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         {trigger}
       </button>

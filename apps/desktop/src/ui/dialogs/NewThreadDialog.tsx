@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentProfile, AgentStatus } from "../../ipc/contract";
 import { useApp } from "../../state/context";
 import { Dialog } from "../kit/Dialog";
+import { RadioGroup } from "../kit/RadioGroup";
 
 function availability(status: AgentStatus): string {
   switch (status.kind) {
@@ -86,7 +87,7 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
     >
       <p className="dlg-lead">in {project?.name ?? projectId}</p>
       <div className="dlg-label" id="nt-agent">Agent</div>
-      <div className="dlg-opts" role="radiogroup" aria-label="Agent">
+      <RadioGroup label="Agent" className="dlg-opts">
         {agents.map((agent) => (
           <button key={agent.id} type="button" role="radio" aria-checked={agent.id === agentId} className="dlg-opt" disabled={agent.status.kind !== "ready"} onClick={() => setAgentId(agent.id)}>
             <b>{agent.label}</b>
@@ -94,11 +95,11 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
           </button>
         ))}
         {!ready ? <p className="dlg-lead">No agent available</p> : null}
-      </div>
+      </RadioGroup>
       {profileList.length > 0 ? (
         <>
           <div className="dlg-label">Login</div>
-          <div className="dlg-opts" role="radiogroup" aria-label="Login">
+          <RadioGroup label="Login" className="dlg-opts">
             <button type="button" role="radio" aria-checked={profileId === undefined} className="dlg-opt" onClick={() => setProfileId(undefined)}>
               <b>Last used</b>
               <span className="d">The login this project used last, or your default.</span>
@@ -111,13 +112,13 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
                 <b>{p.label}</b>
               </button>
             ))}
-          </div>
+          </RadioGroup>
         </>
       ) : null}
       {info ? (
         <>
           <div className="dlg-label">Where should it work?</div>
-          <div className="dlg-opts" role="radiogroup" aria-label="Working directory">
+          <RadioGroup label="Working directory" className="dlg-opts">
             <button type="button" role="radio" aria-checked={mode === "worktree"} className="dlg-opt" disabled={!info.isGit} onClick={() => setMode("worktree")}>
               <b>New worktree (recommended)</b>
               <span className="d">Isolated checkout on its own branch.</span>
@@ -126,7 +127,7 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
               <b>Work in repo</b>
               <span className="d">Edits the project folder directly.</span>
             </button>
-          </div>
+          </RadioGroup>
           {mode === "worktree" ? (
             <>
               <label className="dlg-field">Base branch

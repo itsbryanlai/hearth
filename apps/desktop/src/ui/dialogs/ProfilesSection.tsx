@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AgentProfile, InstalledAgent } from "../../ipc/contract";
 import { useApp } from "../../state/context";
+import { RadioGroup } from "../kit";
 
 type Row = AgentProfile & { key: string };
 
@@ -81,12 +82,12 @@ export function ProfilesSection({ agent }: { agent: InstalledAgent }) {
       <p className="dlg-lead">Each profile is a separate login. Sign in to its folder once in a terminal, then pick it here.</p>
       {loaded ? (
         <>
-          <div role="radiogroup" aria-label={`${heading}: default`} className="dlg-opts">
+          <RadioGroup label={`${heading}: default`} className="dlg-opts">
             <button type="button" role="radio" aria-checked={defaultKey === ""} className="dlg-opt" onClick={() => { setDefaultKey(""); setDirty(true); }}>
               <b>Default login</b>
               <span className="d">The agent's own sign-in, no folder set.</span>
             </button>
-          </div>
+          </RadioGroup>
           <ul className="prof-list">
             {rows.map((r) => (
               <li key={r.key} className="prof-row">
