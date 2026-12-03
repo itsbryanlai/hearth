@@ -10,6 +10,7 @@ fn main() {
             "delete_all_data",
             "list_projects",
             "add_project",
+            "choose_folder",
             "project_removal_summary",
             "remove_project",
             "list_threads",

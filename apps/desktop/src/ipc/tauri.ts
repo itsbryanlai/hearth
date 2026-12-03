@@ -16,6 +16,7 @@ export function createTauriIpc(): Ipc {
     deleteAllData: () => invoke("delete_all_data"),
     listProjects: () => invoke("list_projects"),
     addProject: (path) => invoke("add_project", { path }),
+    chooseFolder: () => invoke("choose_folder"),
     projectRemovalSummary: (projectId) => invoke("project_removal_summary", { projectId }),
     removeProject: (projectId) => invoke("remove_project", { projectId }),
     listThreads: (projectId) => invoke("list_threads", { projectId }),

@@ -60,6 +60,7 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     deleteAllData: vi.fn<Ipc["deleteAllData"]>(async () => {}),
     listProjects: vi.fn(async () => [{ id: "p", name: "proj", path: "/work/proj" }]),
     addProject: vi.fn(),
+    chooseFolder: vi.fn<Ipc["chooseFolder"]>(async () => null),
     projectRemovalSummary: vi.fn<Ipc["projectRemovalSummary"]>(async () => ({ name: "proj", path: "/work/proj", threadCount: 1, worktrees: ["/work/proj-wt"] })),
     removeProject: vi.fn<Ipc["removeProject"]>(async () => {}),
     listThreads: vi.fn<Ipc["listThreads"]>(async () => [THREAD]),

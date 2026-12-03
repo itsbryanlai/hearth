@@ -262,6 +262,9 @@ export function createMockIpc(options: Options = {}): Ipc {
       throw new Error("The demo cannot open a pull request.");
     },
     async openPullRequest() {},
+    async chooseFolder() {
+      return null;
+    },
     async setThreadModel(threadId, modelId) {
       const index = threads.findIndex((t) => t.id === threadId);
       const thread = threads[index];
@@ -514,6 +517,7 @@ function demoLayer({ ipc, projects, threads, turns, profileStore, id }: DemoDeps
       state.set(thread.id, { worktree: true, branch: thread.branch, branchLive: true, staged: [...DEMO_STAGED], push: null, pushed: false });
       return thread;
     },
+    chooseFolder: async () => "/Users/demo/projects/site",
     reviewTurns: async (threadId) => (await ipc.reviewTurns(threadId)).map((t) => ({ ...t, available: threadId === "th3" })),
     worktreeDiffStat: async (threadId) => (hasDiff(threadId) ? stat : ipc.worktreeDiffStat(threadId)),
     worktreeDiffFiles: async (threadId, reviewId) => (threadId === "th3" ? { id: reviewId, files: DEMO_FILES } : null),

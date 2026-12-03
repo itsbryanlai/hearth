@@ -380,6 +380,22 @@ async fn add_project_refuses_a_missing_path_in_plain_words() {
     assert_eq!(err.0, format!("No folder at {}.", missing.display()));
 }
 
+// Fails if a leading ~ is taken literally instead of meaning the configured home.
+#[tokio::test]
+async fn add_project_expands_a_leading_tilde_to_the_configured_home() {
+    let w = world();
+    let (engine, _rx) = engine(&w, fixture("acp-cancel.jsonl"));
+    let dir = w.home.join("site");
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = engine.add_project("~/site").unwrap();
+    assert_eq!(
+        std::path::Path::new(&project.path),
+        dir.canonicalize().unwrap()
+    );
+    let missing = engine.add_project("~/nope").unwrap_err();
+    assert_eq!(missing.0, "No folder at ~/nope.");
+}
+
 // Fails if a turn cut off by quitting stays open after reopening (the UI would
 // refuse new messages), or if sending again does not work.
 #[tokio::test]

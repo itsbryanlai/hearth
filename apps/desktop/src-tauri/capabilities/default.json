@@ -14,6 +14,7 @@
     "allow-delete-all-data",
     "allow-list-projects",
     "allow-add-project",
+    "allow-choose-folder",
     "allow-project-removal-summary",
     "allow-remove-project",
     "allow-list-threads",

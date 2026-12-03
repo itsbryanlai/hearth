@@ -363,6 +363,17 @@ async fn cancel_ship_draft(engine: State<'_, Engine>, thread_id: ThreadId) -> Re
     Ok(())
 }
 
+/// Shows the native folder panel and returns the choice, or None on cancel.
+/// The panel grants nothing: the path still goes through `add_project` and its guard.
+#[tauri::command]
+async fn choose_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .pick_folder()
+        .await;
+    Ok(picked.map(|folder| folder.path().to_string_lossy().into_owned()))
+}
+
 #[tauri::command]
 async fn open_pull_request(engine: State<'_, Engine>, url: String) -> Result<(), String> {
     let engine = engine.inner().clone();
@@ -621,6 +632,7 @@ fn main() {
             delete_all_data,
             list_projects,
             add_project,
+            choose_folder,
             list_threads,
             worktree_info,
             create_thread,
