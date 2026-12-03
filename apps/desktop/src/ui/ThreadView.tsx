@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangesFocus } from "./Changes";
-import { useApp } from "../state/context";
+import { StoreContext, useApp } from "../state/context";
 import { threadStatus } from "../state/threadStatus";
 import { Composer } from "./Composer";
 import { CleanupDialog } from "./dialogs/CleanupDialog";
@@ -31,6 +31,7 @@ export function ThreadView() {
   const stat = useApp((s) => (s.activeThreadId ? s.diffStats[s.activeThreadId] : null));
   const archivePending = useApp((s) => threadId !== null && !!s.archivePending[threadId]);
   const setArchived = useApp((s) => s.setArchived);
+  const store = useContext(StoreContext);
   const agents = useApp((s) => s.agents);
   const request = useApp((s) => s.changesRequest);
   const targets = useMemo(
@@ -51,6 +52,13 @@ export function ThreadView() {
   };
   const openDialog = (kind: Dialog["kind"]) => {
     if (threadId) setDialogState({ kind, threadId });
+  };
+
+  // Archiving a worktree thread offers cleanup, but only once the archive actually succeeded.
+  const archiveThread = async (id: string, hasBranch: boolean) => {
+    await setArchived(id, true);
+    const now = store ? Object.values(store.getState().threads).flat().find((t) => t.id === id) : undefined;
+    if (hasBranch && now?.archived) setDialogState({ kind: "cleanup", threadId: id });
   };
 
   // A file edit asked to be shown: open Changes and hand the request to it once.
@@ -109,7 +117,7 @@ export function ThreadView() {
             <Menu align="end" className="btn icon" trigger={<><span title="More actions" style={{ display: "inline-flex" }}><Icon name="more" /></span><span className="sr">More actions</span></>}>
               <MenuItem disabled={locked || targets.length === 0} onSelect={() => openDialog("handoff")}><Icon name="swap" /> Hand off…</MenuItem>
               {supportsProfiles ? <MenuItem disabled={locked} onSelect={() => openDialog("profile")}><Icon name="swap" /> Switch profile…</MenuItem> : null}
-              <MenuItem disabled={running || archivePending} onSelect={() => void setArchived(thread.id, !archived)}>
+              <MenuItem disabled={running || archivePending} onSelect={() => void (archived ? setArchived(thread.id, false) : archiveThread(thread.id, thread.branch != null))}>
                 <Icon name="archive" /> {archived ? "Restore thread" : "Archive thread"}
               </MenuItem>
               {archived && thread.branch ? (
@@ -129,6 +137,7 @@ export function ThreadView() {
               <Icon name="archive" />
               <span>This thread is archived. Restore it to send a message.</span>
               <button type="button" className="btn sm" disabled={running || archivePending} onClick={() => thread && void setArchived(thread.id, false)}>Restore</button>
+              {thread?.branch ? <button type="button" className="btn sm" onClick={() => openDialog("cleanup")}>Clean up worktree…</button> : null}
             </div>
           ) : null}
           {error ? (
