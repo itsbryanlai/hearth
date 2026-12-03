@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AgentProfile, ThreadSummary } from "../../ipc/contract";
 import { useApp } from "../../state/context";
-import { Dialog } from "../kit";
+import { Dialog, RadioGroup } from "../kit";
 
 const DEFAULT = "";
 
@@ -11,7 +11,7 @@ export function ProfileSwitchDialog({ thread, onClose }: { thread: ThreadSummary
   const draftProfileSwitch = useApp((s) => s.draftProfileSwitch);
   const startProfileSwitch = useApp((s) => s.startProfileSwitch);
   const [profiles, setProfiles] = useState<AgentProfile[] | null>(null);
-  const [target, setTarget] = useState<string | null>(null);
+  const [chosen, setTarget] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, { text: string; error: string | null }>>({});
   const [starting, setStarting] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -24,6 +24,11 @@ export function ProfileSwitchDialog({ thread, onClose }: { thread: ThreadSummary
     );
     return () => { current = false; };
   }, [agentProfiles, thread.agent]);
+
+  const currentId = thread.profile?.id ?? DEFAULT;
+  const options = [{ id: DEFAULT, label: "Default login" }, ...(profiles ?? []).map((p) => ({ id: p.id, label: p.label }))].filter((o) => o.id !== currentId);
+  // Opens with the first option chosen so its draft loads at once; a draft starts nothing.
+  const target = chosen ?? options[0]?.id ?? null;
 
   useEffect(() => {
     if (target === null) return;
@@ -39,8 +44,6 @@ export function ProfileSwitchDialog({ thread, onClose }: { thread: ThreadSummary
   const ready = draft !== undefined && draft.error === null;
   const text = draft?.text ?? "";
   const targetLabel = target === null ? "" : target === DEFAULT ? "Default login" : (profiles?.find((p) => p.id === target)?.label ?? target);
-  const currentId = thread.profile?.id ?? DEFAULT;
-  const options = [{ id: DEFAULT, label: "Default login" }, ...(profiles ?? []).map((p) => ({ id: p.id, label: p.label }))].filter((o) => o.id !== currentId);
 
   const start = async () => {
     if (target === null) return;
@@ -68,13 +71,13 @@ export function ProfileSwitchDialog({ thread, onClose }: { thread: ThreadSummary
         This thread continues in the same working directory under another login, as a new agent session. The message below is built locally from this transcript and sent as its next turn. Edit it before it is sent.
       </p>
       <div className="dlg-label">Continue under</div>
-      <div className="dlg-opts" role="radiogroup" aria-label="Profile">
+      <RadioGroup label="Profile" className="dlg-opts">
         {options.map((o) => (
           <button key={o.id || "default"} type="button" role="radio" aria-checked={target === o.id} className="dlg-opt" disabled={starting} onClick={() => setTarget(o.id)}>
             <b>{o.label}</b>
           </button>
         ))}
-      </div>
+      </RadioGroup>
       <label className="field">
         Hand-off message
         <textarea
