@@ -95,7 +95,7 @@ export type AppState = {
   draftPullRequest(threadId: string): Promise<ShipDraft>;
   cancelShipDraft(threadId: string): Promise<void>;
   openPr(threadId: string, title: string, body: string): Promise<PullRequest>;
-  openPullRequest(url: string): Promise<void>;
+  openPullRequest(threadId: string): Promise<void>;
   loadModels(threadId: string): Promise<void>;
   setModel(threadId: string, modelId: string): Promise<void>;
   send(text: string): Promise<void>;
@@ -395,7 +395,7 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       draftPullRequest: (threadId) => ipc.draftPullRequest(threadId),
       cancelShipDraft: (threadId) => ipc.cancelShipDraft(threadId),
       openPr: (threadId, title, body) => ipc.openPr(threadId, title, body),
-      openPullRequest: (url) => ipc.openPullRequest(url),
+      openPullRequest: (threadId) => ipc.openPullRequest(threadId),
       chooseFolder: () => ipc.chooseFolder(),
       async createThread(projectId, agent, base, parent, profileId) {
         try {
