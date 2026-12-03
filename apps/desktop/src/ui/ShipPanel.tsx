@@ -29,7 +29,7 @@ function Step({ n, title, sub, done, active, children }: {
   );
 }
 
-/** Commit what is staged, review a hook-changed commit, push, open the pull request: each step on its own click. */
+/** Commit every change in the checkout, review a hook-changed commit, push, open the pull request: each step on its own click. */
 export function ShipPanel({ threadId, disabled = false }: { threadId: string; disabled?: boolean }) {
   const stagedReview = useApp((s) => s.stagedReview);
   const commitStaged = useApp((s) => s.commitStaged);
@@ -159,13 +159,13 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
         sub={committed ? `Committed ${committed.id} on ${committed.branch}.` : "Review what will be committed, then write the message."}>
         {committed === null ? (
           <div className="stack">
-            {staged ? <><div className="muted">Branch: {staged.branch}</div>{staged.files.length ? <StagedFiles files={staged.files} /> : <p className="muted">No staged files.</p>}</> : null}
+            {staged ? <><div className="muted">Branch: {staged.branch}</div>{staged.files.length ? <StagedFiles files={staged.files} /> : <p className="muted">No changes to commit.</p>}</> : null}
             <label className="field">Commit message<textarea rows={3} value={message} onChange={(event) => { setMessage(event.target.value); setEdited((e) => ({ ...e, commit: true })); }} /></label>
             {replaceNote("commit")}
             <div className="ship-actions">
               {draftButton("commit", draftOff || !staged?.files.length)}
               <button type="button" className={cls(1)} disabled={off || !staged?.files.length || !message.trim()} onClick={() => void commit()}>
-                {busy ? "Working…" : "Commit staged files"}
+                {busy ? "Working…" : "Commit changes"}
               </button>
             </div>
           </div>
@@ -179,7 +179,7 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
           {review ? (
             <>
               <p className="note" role="status">A Git hook changed commit {review.commit}. Review its files before pushing.</p>
-              {review.files.length ? <StagedFiles files={review.files} /> : <p className="muted">This commit changes no files.</p>}
+              {review.files.length ? <StagedFiles files={review.files} label="Files in the commit" /> : <p className="muted">This commit changes no files.</p>}
               <div>
                 <button type="button" className="btn" disabled={off} onClick={() => void run("push", async () => { await confirmPushReview(threadId, review.commit); setReview(null); })}>Mark commit reviewed</button>
               </div>
