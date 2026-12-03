@@ -32,4 +32,4 @@
 .cleanup-opt > span { flex: 1; }
 .cleanup-opt b { display: block; font-weight: 500; }
 .cleanup-opt .d { display: block; color: var(--muted); font-size: 12px; }
-@media (max-width: 860px) { .th-actions .lbl { display: none; } }
+@media (max-width: 860px) { .th-actions .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }

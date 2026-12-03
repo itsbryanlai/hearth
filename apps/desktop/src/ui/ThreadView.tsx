@@ -71,7 +71,7 @@ export function ThreadView() {
     <main className="thread-view">
       <header className="th-head">
         <div className="th-id">
-          <h1 className="th-title">{thread?.title ?? "No thread selected"}</h1>
+          <h1 className="th-title" title={thread?.title}>{thread?.title ?? "No thread selected"}</h1>
           {thread ? (
             <div className="th-meta">
               <span>{project?.name}</span>
@@ -97,16 +97,16 @@ export function ThreadView() {
               onHandoff={() => openDialog("handoff")}
               onSwitchProfile={supportsProfiles ? () => openDialog("profile") : undefined}
             />
-            <button type="button" className="btn" aria-pressed={panel === "changes"} onClick={() => togglePanel("changes")}>
+            <button type="button" className="btn" title="Changes" aria-pressed={panel === "changes"} onClick={() => togglePanel("changes")}>
               <Icon name="diff" />
               <span className="lbl">Changes</span>
               {changed ? <span className="stat"><span className="a">+{changed.added}</span> <span className="d">−{changed.deleted}</span></span> : null}
             </button>
-            <button type="button" className="btn strong" aria-pressed={panel === "ship"} disabled={locked} onClick={() => togglePanel("ship")}>
+            <button type="button" className="btn strong" title="Ship" aria-pressed={panel === "ship"} disabled={locked} onClick={() => togglePanel("ship")}>
               <Icon name="ship" />
               <span className="lbl">Ship</span>
             </button>
-            <Menu align="end" className="btn icon" trigger={<><Icon name="more" /><span className="sr">More actions</span></>}>
+            <Menu align="end" className="btn icon" trigger={<><span title="More actions" style={{ display: "inline-flex" }}><Icon name="more" /></span><span className="sr">More actions</span></>}>
               <MenuItem disabled={locked || targets.length === 0} onSelect={() => openDialog("handoff")}><Icon name="swap" /> Hand off…</MenuItem>
               {supportsProfiles ? <MenuItem disabled={locked} onSelect={() => openDialog("profile")}><Icon name="swap" /> Switch profile…</MenuItem> : null}
               <MenuItem disabled={running || archivePending} onSelect={() => void setArchived(thread.id, !archived)}>

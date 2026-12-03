@@ -762,6 +762,18 @@ impl Engine {
         hearth_core::git::pr_draft(&cwd, &self.inner.home).map_err(EngineError)
     }
 
+    /// Opens a pull request link the user clicked in the browser; refuses any
+    /// link that is not a GitHub pull request.
+    pub fn open_pull_request(&self, url: &str) -> Result<(), EngineError> {
+        if !hearth_core::github::is_pr_url(url) {
+            return Err(EngineError(
+                "That is not a GitHub pull request link.".into(),
+            ));
+        }
+        let ship = lock(&self.inner.ship).clone();
+        (ship.open_url)(url).map_err(EngineError)
+    }
+
     /// Reuses the branch's existing pull request, else creates one; shows it in
     /// the browser only when the link is a GitHub pull request.
     pub fn open_pr(

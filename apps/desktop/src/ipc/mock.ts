@@ -261,6 +261,7 @@ export function createMockIpc(options: Options = {}): Ipc {
     async openPr() {
       throw new Error("The demo cannot open a pull request.");
     },
+    async openPullRequest() {},
     async setThreadModel(threadId, modelId) {
       const index = threads.findIndex((t) => t.id === threadId);
       const thread = threads[index];

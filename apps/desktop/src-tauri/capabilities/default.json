@@ -43,6 +43,7 @@
     "allow-draft-pull-request",
     "allow-cancel-ship-draft",
     "allow-open-pr",
+    "allow-open-pull-request",
     "allow-list-thread-models",
     "allow-set-thread-model",
     "allow-agent-profiles",

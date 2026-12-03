@@ -3067,6 +3067,21 @@ async fn open_pr_browser_only_for_github_pull_links() {
     }
 }
 
+// Fails if the clicked link opens for anything but a GitHub pull request.
+#[tokio::test]
+async fn open_pull_request_opens_only_github_pull_links() {
+    let s = ship_world(false).await;
+    for (link, opens) in [
+        (PR7, true),
+        ("https://evil.invalid/o/r/pull/7", false),
+        ("file:///etc/passwd", false),
+    ] {
+        s.opened.lock().unwrap().clear();
+        assert_eq!(s.engine.open_pull_request(link).is_ok(), opens, "{link}");
+        assert_eq!(s.opened.lock().unwrap().len(), usize::from(opens), "{link}");
+    }
+}
+
 // Fails if a missing gh gives anything but the install instruction.
 #[tokio::test]
 async fn open_pr_without_gh_says_how_to_install() {
