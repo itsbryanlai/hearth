@@ -73,6 +73,7 @@ export type AppState = {
   init(): Promise<void>;
   /** Resolves when added; rejects with the reason (missing folder, already added). */
   addProject(path: string): Promise<void>;
+  chooseFolder(): Promise<string | null>;
   projectRemovalSummary: Ipc["projectRemovalSummary"];
   /** Removes the project from Hearth and drops it, its threads and their transcripts from the sidebar. Throws on refusal. */
   removeProject(projectId: string): Promise<void>;
@@ -395,6 +396,7 @@ export function createAppStore(ipc: Ipc, options: Options = {}): AppStore {
       cancelShipDraft: (threadId) => ipc.cancelShipDraft(threadId),
       openPr: (threadId, title, body) => ipc.openPr(threadId, title, body),
       openPullRequest: (url) => ipc.openPullRequest(url),
+      chooseFolder: () => ipc.chooseFolder(),
       async createThread(projectId, agent, base, parent, profileId) {
         try {
           const thread = await (profileId === undefined ? ipc.createThread(projectId, agent, base, parent) : ipc.createThread(projectId, agent, base, parent, profileId));

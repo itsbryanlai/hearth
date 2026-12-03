@@ -113,6 +113,19 @@ test("a failing add keeps the dialog open with the path and the message", async 
   expect((screen.getByLabelText("Project path") as HTMLInputElement).value).toBe("/nope");
 });
 
+// Fails if the picked folder is dropped, or a cancelled picker clears what was typed.
+test("Choose fills the path with the picked folder and a cancel keeps the typed text", async () => {
+  const picks: (string | null)[] = ["/Users/me/site", null];
+  harness({ chooseFolder: async () => picks.shift() ?? null });
+  const input = await openAddDialog();
+  fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+  await vi.waitFor(() => expect(input.value).toBe("/Users/me/site"));
+  fireEvent.change(input, { target: { value: "~/typed" } });
+  fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+  await vi.waitFor(() => expect(picks.length).toBe(0));
+  expect(input.value).toBe("~/typed");
+});
+
 // Fails if adding a path already in Hearth appends a second sidebar row.
 test("adding a folder already in Hearth says so and keeps one row", async () => {
   const base = createMockIpc();

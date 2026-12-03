@@ -415,10 +415,22 @@ impl Engine {
             .collect())
     }
 
+    /// A leading `~` or `~/` stands for the configured home.
+    fn expand_home(&self, path: &str) -> PathBuf {
+        if path == "~" {
+            self.inner.home.clone()
+        } else if let Some(rest) = path.strip_prefix("~/") {
+            self.inner.home.join(rest)
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
     /// Canonicalizes the path, refuses one the guard denies, adds the folder
     /// as an allowed root. Adding a known project returns it.
     pub fn add_project(&self, path: &str) -> Result<Project, EngineError> {
-        let canon = Path::new(path).canonicalize().map_err(|e| {
+        let expanded = self.expand_home(path);
+        let canon = expanded.canonicalize().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 EngineError(format!("No folder at {path}."))
             } else {

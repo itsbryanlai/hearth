@@ -14,6 +14,8 @@ hearth-mcp-local = { path = "../../../crates/mcp-local" }
 hearth-protocol = { path = "../../../crates/protocol" }
 tauri = { version = "=2.12.7", default-features = false, features = ["wry", "common-controls-v6", "dynamic-acl", "x11", "compression"] }
 
+rfd = { version = "0.15", default-features = false }
+
 [features]
 # Test-only: plants one deliberate outbound connection so the egress test can prove it detects it.
 # Never enabled by default or in a release build. Uses std::net and the webview only.

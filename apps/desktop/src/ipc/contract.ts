@@ -176,6 +176,8 @@ export interface Ipc {
   deleteAllData(): Promise<void>;
   listProjects(): Promise<Project[]>;
   addProject(path: string): Promise<Project>;
+  /** Shows the native folder panel; the path, or null when the user cancels. Grants no access by itself: the path still goes through addProject. */
+  chooseFolder(): Promise<string | null>;
   projectRemovalSummary(projectId: ProjectId): Promise<ProjectRemovalSummary>;
   /** Deletes Hearth's records of the project and its threads; the folder and worktrees stay on disk. */
   removeProject(projectId: ProjectId): Promise<void>;
