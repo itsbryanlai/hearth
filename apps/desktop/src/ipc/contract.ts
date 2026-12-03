@@ -209,7 +209,7 @@ export interface Ipc {
   confirmPushReview(threadId: ThreadId, commit: string): Promise<void>;
   pushBranch(threadId: ThreadId): Promise<PushResult>;
   prDraft(threadId: ThreadId): Promise<PrDraft>;
-  /** Asks the thread's agent (a disposable session, nothing stored) to draft the message for the staged changes. */
+  /** Asks the thread's agent (a disposable session, nothing stored) to draft the message for all uncommitted changes. */
   draftCommitMessage(threadId: ThreadId): Promise<ShipDraft>;
   /** Asks the thread's agent to draft the pull request title and description. */
   draftPullRequest(threadId: ThreadId): Promise<ShipDraft>;

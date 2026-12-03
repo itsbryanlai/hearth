@@ -413,7 +413,15 @@ pub fn commit_staged(
         return Err("Enter a commit message.".into());
     }
     refuse_operation_in_progress(cwd, home)?;
-    // Stage every change in the checkout, then compare what is staged with the review.
+    // Check staleness against a temporary index first, so a refusal leaves the real
+    // index untouched; then stage everything and check again (guards a late edit).
+    let preview = staged_review(cwd, home)?;
+    if preview.files.is_empty() {
+        return Err("There are no changes to commit.".into());
+    }
+    if &preview != review {
+        return Err("The changes moved since the review; review them again.".into());
+    }
     git(cwd, home, &["add", "-A"])?;
     let current = staged_review_of_index(cwd, home)?;
     if current.files.is_empty() {

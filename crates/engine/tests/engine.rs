@@ -2637,6 +2637,8 @@ async fn commit_refuses_when_an_unstaged_edit_follows_the_review() {
     let error = engine.commit_staged(&thread, &review, "x").unwrap_err();
     assert!(error.to_string().contains("moved since the review"));
     assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "base");
+    // Fails if `add -A` runs on the real index before the stale check.
+    assert_eq!(git_in(&w.project, &["diff", "--cached", "--name-only"]), "");
 }
 
 // Fails if a clean checkout is reported as committable.
