@@ -217,8 +217,8 @@ export interface Ipc {
   cancelShipDraft(threadId: ThreadId): Promise<void>;
   /** Reuses the branch's pull request or creates one, then shows it in the browser. */
   openPr(threadId: ThreadId, title: string, body: string): Promise<PullRequest>;
-  /** Opens a pull request link in the browser; the engine refuses anything that is not a GitHub pull request. */
-  openPullRequest(url: string): Promise<void>;
+  /** Opens, in the browser, the pull request link openPr returned for this thread; the URL never comes from the page. */
+  openPullRequest(threadId: ThreadId): Promise<void>;
   listThreadModels(threadId: ThreadId): Promise<ThreadModels>;
   setThreadModel(threadId: ThreadId, modelId: string): Promise<ThreadSummary>;
   agentProfiles(agent: AgentId): Promise<AgentProfiles>;

@@ -47,7 +47,7 @@ export function createTauriIpc(): Ipc {
     draftPullRequest: (threadId) => invoke("draft_pull_request", { threadId }),
     cancelShipDraft: (threadId) => invoke("cancel_ship_draft", { threadId }),
     openPr: (threadId, title, body) => invoke("open_pr", { threadId, title, body }),
-    openPullRequest: (url) => invoke("open_pull_request", { url }),
+    openPullRequest: (threadId) => invoke("open_pull_request", { threadId }),
     listThreadModels: (threadId) => invoke("list_thread_models", { threadId }),
     setThreadModel: (threadId, modelId) => invoke("set_thread_model", { threadId, modelId }),
     agentProfiles: (agent) => invoke("agent_profiles", { agent }),

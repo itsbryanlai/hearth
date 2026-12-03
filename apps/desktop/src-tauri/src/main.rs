@@ -375,9 +375,9 @@ async fn choose_folder(window: tauri::WebviewWindow) -> Result<Option<String>, S
 }
 
 #[tauri::command]
-async fn open_pull_request(engine: State<'_, Engine>, url: String) -> Result<(), String> {
+async fn open_pull_request(engine: State<'_, Engine>, thread_id: ThreadId) -> Result<(), String> {
     let engine = engine.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || engine.open_pull_request(&url))
+    tauri::async_runtime::spawn_blocking(move || engine.open_pull_request(&thread_id))
         .await
         .map_err(show)?
         .map_err(show)

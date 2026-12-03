@@ -208,7 +208,7 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
         ) : null}
         {pr ? (
           <div className="ship-actions">
-            <button type="button" className="btn link" onClick={() => void run("pr", async () => { await openPullRequest(pr.url); })}>{pr.url}</button>
+            <button type="button" className="btn link" onClick={() => void run("pr", async () => { await openPullRequest(threadId); })}>{pr.url}</button>
             <button type="button" className="btn sm" onClick={() => { void navigator.clipboard.writeText(pr.url).then(() => setCopied(true), () => setCopied(false)); }}>Copy</button>
             {copied ? <span className="muted" role="status">Copied</span> : null}
           </div>

@@ -98,6 +98,8 @@ struct Inner {
     work: Mutex<HashMap<ThreadId, ThreadWork>>,
     /// Ship-text drafts in flight, one per thread; notified to stop one.
     drafts: Mutex<HashMap<ThreadId, Arc<tokio::sync::Notify>>>,
+    /// The pull request link `open_pr` returned for each thread (memory only).
+    pr_links: Mutex<HashMap<ThreadId, String>>,
     /// Next `seq` to hand out, per thread.
     seqs: Mutex<HashMap<ThreadId, u64>>,
     cancel_grace_ms: AtomicU64,
@@ -372,6 +374,7 @@ impl Engine {
                 sessions: Default::default(),
                 work: Default::default(),
                 drafts: Default::default(),
+                pr_links: Default::default(),
                 seqs: Default::default(),
                 cancel_grace_ms: AtomicU64::new(CANCEL_GRACE.as_millis() as u64),
                 mcp_ready_wait_ms: AtomicU64::new(bridge::READY_WAIT.as_millis() as u64),
@@ -774,16 +777,15 @@ impl Engine {
         hearth_core::git::pr_draft(&cwd, &self.inner.home).map_err(EngineError)
     }
 
-    /// Opens a pull request link the user clicked in the browser; refuses any
-    /// link that is not a GitHub pull request.
-    pub fn open_pull_request(&self, url: &str) -> Result<(), EngineError> {
-        if !hearth_core::github::is_pr_url(url) {
-            return Err(EngineError(
-                "That is not a GitHub pull request link.".into(),
-            ));
-        }
+    /// Opens the pull request link `open_pr` returned for this thread. The link
+    /// never comes from the webview.
+    pub fn open_pull_request(&self, thread: &ThreadId) -> Result<(), EngineError> {
+        let url = lock(&self.inner.pr_links).get(thread).cloned();
+        let Some(url) = url else {
+            return Err(EngineError("Open the pull request from Ship first.".into()));
+        };
         let ship = lock(&self.inner.ship).clone();
-        (ship.open_url)(url).map_err(EngineError)
+        (ship.open_url)(&url).map_err(EngineError)
     }
 
     /// Reuses the branch's existing pull request, else creates one; shows it in
@@ -817,6 +819,7 @@ impl Engine {
             }
         };
         if hearth_core::github::is_pr_url(&url) {
+            lock(&self.inner.pr_links).insert(thread.clone(), url.clone());
             // The pull request exists either way; a missing browser is not an error.
             let _ = (ship.open_url)(&url);
         }

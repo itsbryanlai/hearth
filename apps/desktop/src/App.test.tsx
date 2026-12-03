@@ -897,7 +897,7 @@ test("opened pull request URL opens on click and Copy writes it to the clipboard
   const link = await screen.findByRole("button", { name: "https://github.com/o/r/pull/1" });
   expect(ipc.openPullRequest).not.toHaveBeenCalled();
   fireEvent.click(link);
-  await vi.waitFor(() => expect(ipc.openPullRequest).toHaveBeenCalledExactlyOnceWith("https://github.com/o/r/pull/1"));
+  await vi.waitFor(() => expect(ipc.openPullRequest).toHaveBeenCalledExactlyOnceWith("th"));
   fireEvent.click(screen.getByRole("button", { name: "Copy" }));
   await screen.findByText("Copied");
   expect(writeText).toHaveBeenCalledExactlyOnceWith("https://github.com/o/r/pull/1");

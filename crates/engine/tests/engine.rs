@@ -3156,19 +3156,21 @@ async fn open_pr_browser_only_for_github_pull_links() {
     }
 }
 
-// Fails if the clicked link opens for anything but a GitHub pull request.
+// Fails if any thread can open a link Hearth did not itself get for that thread.
 #[tokio::test]
-async fn open_pull_request_opens_only_github_pull_links() {
-    let s = ship_world(false).await;
-    for (link, opens) in [
-        (PR7, true),
-        ("https://evil.invalid/o/r/pull/7", false),
-        ("file:///etc/passwd", false),
-    ] {
-        s.opened.lock().unwrap().clear();
-        assert_eq!(s.engine.open_pull_request(link).is_ok(), opens, "{link}");
-        assert_eq!(s.opened.lock().unwrap().len(), usize::from(opens), "{link}");
-    }
+async fn open_pull_request_opens_only_the_threads_own_link() {
+    let s = ship_world(true).await;
+    assert!(s.engine.open_pull_request(&s.thread).is_err());
+    assert!(s.opened.lock().unwrap().is_empty());
+    s.engine.push_branch(&s.thread).unwrap();
+    s.engine.open_pr(&s.thread, "T", "B").unwrap();
+    s.opened.lock().unwrap().clear();
+    s.engine.open_pull_request(&s.thread).unwrap();
+    assert_eq!(*s.opened.lock().unwrap(), vec![PR7.to_string()]);
+    s.opened.lock().unwrap().clear();
+    let other = ThreadId::new();
+    assert!(s.engine.open_pull_request(&other).is_err());
+    assert!(s.opened.lock().unwrap().is_empty());
 }
 
 // Fails if a missing gh gives anything but the install instruction.
