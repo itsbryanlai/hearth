@@ -364,6 +364,15 @@ async fn cancel_ship_draft(engine: State<'_, Engine>, thread_id: ThreadId) -> Re
 }
 
 #[tauri::command]
+async fn open_pull_request(engine: State<'_, Engine>, url: String) -> Result<(), String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.open_pull_request(&url))
+        .await
+        .map_err(show)?
+        .map_err(show)
+}
+
+#[tauri::command]
 async fn open_pr(
     engine: State<'_, Engine>,
     thread_id: ThreadId,
@@ -639,6 +648,7 @@ fn main() {
             draft_pull_request,
             cancel_ship_draft,
             open_pr,
+            open_pull_request,
             list_thread_models,
             set_thread_model,
             agent_profiles,

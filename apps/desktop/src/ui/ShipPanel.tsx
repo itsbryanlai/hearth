@@ -38,6 +38,7 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
   const pushBranch = useApp((s) => s.pushBranch);
   const prDraft = useApp((s) => s.prDraft);
   const openPr = useApp((s) => s.openPr);
+  const openPullRequest = useApp((s) => s.openPullRequest);
   const draftCommitMessage = useApp((s) => s.draftCommitMessage);
   const draftPullRequest = useApp((s) => s.draftPullRequest);
   const cancelShipDraft = useApp((s) => s.cancelShipDraft);
@@ -54,6 +55,7 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [hasCommits, setHasCommits] = useState(false);
   const [drafting, setDrafting] = useState<DraftKind | null>(null);
   const [replacing, setReplacing] = useState<{ kind: DraftKind; draft: ShipDraft } | null>(null);
@@ -168,7 +170,7 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
             </div>
           </div>
         ) : null}
-        {committed?.hooksChanged ? <p className="note" role="status">A Git hook changed this commit. Review it before pushing.</p> : null}
+        {committed?.hooksChanged && review === null ? <p className="note" role="status">A Git hook changed this commit. Review it before pushing.</p> : null}
         {errors.commit ? <p className="note err" role="alert">{errors.commit}</p> : null}
       </Step>
       <Step n={2} title="Push" done={pushed !== null} active={active === 2}
@@ -192,7 +194,7 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
         </div>
       </Step>
       <Step n={3} title="Pull request" done={pr !== null} active={active === 3}
-        sub={pr ? `${pr.created ? "Opened" : "Existing"} pull request: ${pr.url}` : "Drafted from the thread. Nothing is opened until you click."}>
+        sub={pr ? `${pr.created ? "Opened" : "Existing"} pull request.` : "Drafted from the thread. Nothing is opened until you click."}>
         {pr === null ? (
           <div className="stack">
             <label className="field">Pull request title<input value={title} onChange={(event) => { setTitle(event.target.value); setEdited((e) => ({ ...e, pr: true })); }} /></label>
@@ -202,6 +204,13 @@ export function ShipPanel({ threadId, disabled = false }: { threadId: string; di
               {draftButton("pr", draftOff || !hasCommits)}
               <button type="button" className={cls(3)} disabled={off || !title.trim()} onClick={() => void run("pr", async () => { setPr(await openPr(threadId, title, body)); })}>Open pull request</button>
             </div>
+          </div>
+        ) : null}
+        {pr ? (
+          <div className="ship-actions">
+            <button type="button" className="btn link" onClick={() => void run("pr", async () => { await openPullRequest(pr.url); })}>{pr.url}</button>
+            <button type="button" className="btn sm" onClick={() => { void navigator.clipboard.writeText(pr.url).then(() => setCopied(true), () => setCopied(false)); }}>Copy</button>
+            {copied ? <span className="muted" role="status">Copied</span> : null}
           </div>
         ) : null}
         {errors.pr ? <p className="note err" role="alert">{errors.pr}</p> : null}

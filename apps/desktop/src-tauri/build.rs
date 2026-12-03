@@ -39,6 +39,7 @@ fn main() {
             "draft_pull_request",
             "cancel_ship_draft",
             "open_pr",
+            "open_pull_request",
             "list_thread_models",
             "set_thread_model",
             "agent_profiles",

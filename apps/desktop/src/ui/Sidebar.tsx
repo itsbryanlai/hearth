@@ -60,10 +60,10 @@ export function Sidebar() {
                 <button type="button" className="proj-toggle" aria-expanded={open} title={p.path} onClick={() => toggle(p.id)}>
                   <Icon name="chev" /><span className="proj-name">{p.name}</span>
                 </button>
-                <button type="button" className="btn ghost icon sm proj-add" aria-label={`New thread in ${p.name}`} disabled={agents.length === 0} onClick={() => setDialog({ kind: "new", projectId: p.id })}>
+                <button type="button" className="btn ghost icon sm proj-add" aria-label={`New thread in ${p.name}`} title={`New thread in ${p.name}`} disabled={agents.length === 0} onClick={() => setDialog({ kind: "new", projectId: p.id })}>
                   <Icon name="plus" />
                 </button>
-                <Menu align="end" className="btn ghost icon sm proj-add" trigger={<><Icon name="more" /><span className="sr">{`Actions for ${p.name}`}</span></>}>
+                <Menu align="end" className="btn ghost icon sm proj-add" trigger={<><span title={`Actions for ${p.name}`} style={{ display: "inline-flex" }}><Icon name="more" /></span><span className="sr">{`Actions for ${p.name}`}</span></>}>
                   <MenuItem onSelect={() => setDialog({ kind: "remove", projectId: p.id })}>Remove from Hearth…</MenuItem>
                 </Menu>
               </div>
@@ -104,10 +104,10 @@ export function Sidebar() {
       </div>
       <div className="sb-foot">
         <button type="button" className="btn ghost sm" onClick={() => setDialog({ kind: "usage" })}><Icon name="bars" /> Usage</button>
-        <button type="button" className="btn ghost icon" aria-label="Settings" onClick={() => setDialog({ kind: "settings" })}><Icon name="gear" /></button>
+        <button type="button" className="btn ghost icon" aria-label="Settings" title="Settings" onClick={() => setDialog({ kind: "settings" })}><Icon name="gear" /></button>
         <button type="button" className="btn ghost sm" aria-pressed={showArchived} onClick={() => setShowArchived(!showArchived)}>{showArchived ? "Hide archived" : "Show archived"}</button>
         <span className="grow" />
-        <button type="button" className="btn ghost icon" aria-label="Add project" onClick={() => setDialog({ kind: "project" })}><Icon name="folder" /></button>
+        <button type="button" className="btn ghost icon" aria-label="Add project" title="Add project" onClick={() => setDialog({ kind: "project" })}><Icon name="folder" /></button>
       </div>
       {dialog?.kind === "new" ? <NewThreadDialog projectId={dialog.projectId} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === "usage" ? <UsageDialog onClose={() => setDialog(null)} /> : null}

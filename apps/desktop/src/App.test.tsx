@@ -97,6 +97,7 @@ function fakeIpc(snapshot: ThreadSnapshot = { thread: THREAD, turns: [], lastSeq
     draftPullRequest: vi.fn<Ipc["draftPullRequest"]>(async () => ({ title: "feat: drafted pr", body: "PR body." })),
     cancelShipDraft: vi.fn<Ipc["cancelShipDraft"]>(async () => {}),
     openPr: vi.fn<Ipc["openPr"]>(async () => ({ url: "https://github.com/o/r/pull/1", created: true })),
+    openPullRequest: vi.fn<Ipc["openPullRequest"]>(async () => {}),
     sendMessage: vi.fn(async () => THREAD),
     answerApproval: vi.fn(async () => {}),
     cancelTurn: vi.fn(async () => {}),
@@ -846,8 +847,50 @@ test("ship panel pushes and opens a pull request only on click, with the edited 
   fireEvent.change(screen.getByLabelText("Pull request title"), { target: { value: "Edited" } });
   fireEvent.change(screen.getByLabelText("Pull request description"), { target: { value: "Edited body" } });
   fireEvent.click(screen.getByRole("button", { name: "Open pull request" }));
-  await screen.findByText("Opened pull request: https://github.com/o/r/pull/1");
+  await screen.findByText("Opened pull request.");
   expect(ipc.openPr).toHaveBeenCalledExactlyOnceWith("th", "Edited", "Edited body");
+  expect(ipc.openPullRequest).not.toHaveBeenCalled();
+});
+
+// Fails if the pull request URL is plain text (not a click target) or Copy does not reach the clipboard.
+test("opened pull request URL opens on click and Copy writes it to the clipboard", async () => {
+  const { ipc } = fakeIpc();
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
+  await vi.waitFor(() => expect((screen.getByLabelText("Pull request title") as HTMLInputElement).value).toBe("Subject"));
+  fireEvent.click(screen.getByRole("button", { name: "Open pull request" }));
+  const link = await screen.findByRole("button", { name: "https://github.com/o/r/pull/1" });
+  expect(ipc.openPullRequest).not.toHaveBeenCalled();
+  fireEvent.click(link);
+  await vi.waitFor(() => expect(ipc.openPullRequest).toHaveBeenCalledExactlyOnceWith("https://github.com/o/r/pull/1"));
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+  await screen.findByText("Copied");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("https://github.com/o/r/pull/1");
+});
+
+// Fails if both hook notices render after a hook-changed commit.
+test("a hook-changed commit shows one hook notice", async () => {
+  const { ipc } = fakeIpc();
+  ipc.stagedReview.mockResolvedValue({ branch: "feature", head: null, files: [{ status: "A", path: [97] }], stagedIdentity: [1] });
+  ipc.commitStaged.mockResolvedValue({ branch: "feature", id: "def", hooksChanged: true });
+  ipc.pendingPushReview.mockResolvedValue({ commit: "def", files: [{ status: "M", path: [97] }] });
+  await openThread(ipc);
+  fireEvent.click(screen.getByRole("button", { name: "Ship" }));
+  await screen.findByText("Branch: feature");
+  fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "msg" } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  await screen.findByText("A Git hook changed commit def. Review its files before pushing.");
+  expect(screen.queryByText("A Git hook changed this commit. Review it before pushing.")).toBeNull();
+});
+
+// Fails if an icon-only button has no tooltip, or Changes/Ship lose their name when the label is hidden.
+test.each(["Settings", "Add project", "New thread in proj", "Changes", "Ship"])("%s has a name and a matching tooltip", async (name) => {
+  const { ipc } = fakeIpc();
+  await openThread(ipc);
+  const button = screen.getByRole("button", { name });
+  expect(button.getAttribute("title")).toBe(name);
 });
 
 // Fails if Push is allowed while a hook-changed commit is unreviewed.
