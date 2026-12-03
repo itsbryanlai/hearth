@@ -5,14 +5,14 @@ import type { StagedReview } from "../ipc/contract";
 const ROW = 28;
 const MAX_HEIGHT = 150;
 
-/** Staged (or hook-changed) files, virtualized: a status letter and the path. */
-export function StagedFiles({ files }: { files: StagedReview["files"] }) {
+/** Files to commit (or of a hook-changed commit), virtualized: a status letter and the path. */
+export function StagedFiles({ files, label = "Changes to commit" }: { files: StagedReview["files"]; label?: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line react-hooks/incompatible-library
   const rows = useVirtualizer({ count: files.length, getScrollElement: () => scrollRef.current, estimateSize: () => ROW, overscan: 6 });
   const decoder = new TextDecoder();
   return (
-    <div ref={scrollRef} className="staged" aria-label="Staged files" style={{ height: Math.min(MAX_HEIGHT, files.length * ROW) }}>
+    <div ref={scrollRef} className="staged" aria-label={label} style={{ height: Math.min(MAX_HEIGHT, files.length * ROW) }}>
       <div style={{ height: rows.getTotalSize(), position: "relative" }}>
         {rows.getVirtualItems().map((row) => {
           const file = files[row.index];

@@ -2522,7 +2522,7 @@ async fn usage_is_attributed_per_agent_and_model_and_latest_event_wins() {
     assert!(claude.input_tokens > 0 && claude.output_tokens > 0);
 }
 
-// Fails if committing includes unstaged edits, accepts a stale preview, or loses staged edits after a hook rejects it.
+// Fails if a stale preview is accepted, or loses staged edits after a hook rejects it.
 #[tokio::test]
 async fn staged_commit_preserves_reviewed_contents_and_refusals() {
     for scenario in ["commit", "stale", "hook"] {
@@ -2541,7 +2541,7 @@ async fn staged_commit_preserves_reviewed_contents_and_refusals() {
         assert_eq!(review.files.len(), 1);
         assert_eq!(review.files[0].path, b"tracked");
         match scenario {
-            "commit" => std::fs::write(w.project.join("tracked"), "unstaged").unwrap(),
+            "commit" => {}
             "stale" => {
                 std::fs::write(w.project.join("tracked"), "changed").unwrap();
                 git_in(&w.project, &["add", "tracked"]);
@@ -2563,7 +2563,7 @@ async fn staged_commit_preserves_reviewed_contents_and_refusals() {
             assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "staged");
             assert_eq!(
                 std::fs::read_to_string(w.project.join("tracked")).unwrap(),
-                "unstaged"
+                "staged"
             );
         } else {
             let error = result.unwrap_err();
@@ -2579,6 +2579,79 @@ async fn staged_commit_preserves_reviewed_contents_and_refusals() {
             assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "base");
         }
     }
+}
+
+fn commit_all_world(w: &World) {
+    init_git(w);
+    git_in(&w.project, &["config", "user.name", "Test"]);
+    git_in(
+        &w.project,
+        &["config", "user.email", "test@example.invalid"],
+    );
+}
+
+// Fails if the review reads the index only: an unstaged edit and an untracked file must be
+// listed and land in the commit, an ignored file must not, and review must not stage.
+#[tokio::test]
+async fn commit_takes_unstaged_and_untracked_changes_without_staging_on_review() {
+    let w = world();
+    commit_all_world(&w);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    std::fs::write(w.project.join(".gitignore"), "ignored\n").unwrap();
+    std::fs::write(w.project.join("tracked"), "edited").unwrap();
+    std::fs::write(w.project.join("fresh"), "new").unwrap();
+    std::fs::write(w.project.join("ignored"), "x").unwrap();
+    let review = engine.staged_review(&thread).unwrap();
+    let mut paths: Vec<_> = review.files.iter().map(|f| f.path.clone()).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            b".gitignore".to_vec(),
+            b"fresh".to_vec(),
+            b"tracked".to_vec()
+        ]
+    );
+    // Fails if review writes the real index.
+    assert_eq!(git_in(&w.project, &["diff", "--cached", "--name-only"]), "");
+    engine.commit_staged(&thread, &review, "all").unwrap();
+    assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "edited");
+    assert_eq!(git_in(&w.project, &["show", "HEAD:fresh"]), "new");
+    assert_eq!(
+        git_in(&w.project, &["ls-tree", "-r", "--name-only", "HEAD"]),
+        ".gitignore\nfresh\ntracked"
+    );
+}
+
+// Fails if the review identity ignores unstaged content: an edit after review is stale.
+#[tokio::test]
+async fn commit_refuses_when_an_unstaged_edit_follows_the_review() {
+    let w = world();
+    commit_all_world(&w);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    std::fs::write(w.project.join("tracked"), "first").unwrap();
+    let review = engine.staged_review(&thread).unwrap();
+    std::fs::write(w.project.join("tracked"), "second").unwrap();
+    let error = engine.commit_staged(&thread, &review, "x").unwrap_err();
+    assert!(error.to_string().contains("moved since the review"));
+    assert_eq!(git_in(&w.project, &["show", "HEAD:tracked"]), "base");
+    // Fails if `add -A` runs on the real index before the stale check.
+    assert_eq!(git_in(&w.project, &["diff", "--cached", "--name-only"]), "");
+}
+
+// Fails if a clean checkout is reported as committable.
+#[tokio::test]
+async fn commit_with_no_changes_says_so() {
+    let w = world();
+    commit_all_world(&w);
+    let (engine, _) = engine(&w, fixture("acp-cancel.jsonl"));
+    let thread = thread_of(&engine, &w).await;
+    let review = engine.staged_review(&thread).unwrap();
+    assert!(review.files.is_empty());
+    let error = engine.commit_staged(&thread, &review, "x").unwrap_err();
+    assert!(error.to_string().contains("no changes to commit"));
 }
 
 // Fails if a hook that re-stages a formatted file is not reported and marked for review.

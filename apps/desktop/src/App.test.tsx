@@ -792,7 +792,7 @@ test("commit review submits only on explicit action with the exact review", asyn
   await screen.findByText("Branch: feature");
   expect(ipc.commitStaged).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "my change" } });
-  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  fireEvent.click(screen.getByRole("button", { name: "Commit changes" }));
   await screen.findByText("Committed abc on main.");
   expect(ipc.commitStaged).toHaveBeenCalledExactlyOnceWith("th", review, "my change");
 });
@@ -806,7 +806,7 @@ test("commit shows the hook warning when a Git hook changed the commit", async (
   fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("Branch: feature");
   fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "msg" } });
-  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  fireEvent.click(screen.getByRole("button", { name: "Commit changes" }));
   expect(await screen.findByText("A Git hook changed this commit. Review it before pushing.")).toBeTruthy();
 });
 
@@ -819,7 +819,7 @@ test("failed commit preserves message and permits refresh", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("Branch: feature");
   fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "keep me" } });
-  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  fireEvent.click(screen.getByRole("button", { name: "Commit changes" }));
   await screen.findByRole("alert");
   expect((screen.getByLabelText("Commit message") as HTMLTextAreaElement).value).toBe("keep me");
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -839,8 +839,8 @@ test("switching threads clears the review and empty stage cannot be committed", 
   await screen.findByText("Branch: first");
   fireEvent.click(screen.getByRole("button", { name: /^Thread two/ }));
   fireEvent.click(screen.getByRole("button", { name: "Ship" }));
-  await screen.findByText("No staged files.");
-  expect((screen.getByRole("button", { name: "Commit staged files" }) as HTMLButtonElement).disabled).toBe(true);
+  await screen.findByText("No changes to commit.");
+  expect((screen.getByRole("button", { name: "Commit changes" }) as HTMLButtonElement).disabled).toBe(true);
   expect(ipc.commitStaged).not.toHaveBeenCalled();
 });
 
@@ -913,7 +913,7 @@ test("a hook-changed commit shows one hook notice", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Ship" }));
   await screen.findByText("Branch: feature");
   fireEvent.change(screen.getByLabelText("Commit message"), { target: { value: "msg" } });
-  fireEvent.click(screen.getByRole("button", { name: "Commit staged files" }));
+  fireEvent.click(screen.getByRole("button", { name: "Commit changes" }));
   await screen.findByText("A Git hook changed commit def. Review its files before pushing.");
   expect(screen.queryByText("A Git hook changed this commit. Review it before pushing.")).toBeNull();
 });

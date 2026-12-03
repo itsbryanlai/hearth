@@ -24,6 +24,7 @@ fn git(cwd: &Path, home: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// One file of the changes to commit: a raw diff status and the path bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StagedFile {
@@ -31,6 +32,8 @@ pub struct StagedFile {
     pub path: Vec<u8>,
 }
 
+/// A review of every uncommitted change (the name is historical). `staged_identity`
+/// is the raw diff of the content a commit would hold, so any later edit changes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StagedReview {
@@ -45,7 +48,7 @@ pub struct StagedReview {
 pub struct CommitResult {
     pub branch: String,
     pub id: String,
-    /// True when Git hooks made the commit differ from the reviewed staged changes.
+    /// True when Git hooks made the commit differ from the reviewed changes.
     pub hooks_changed: bool,
 }
 
@@ -260,7 +263,98 @@ pub fn parse_uncommitted_changes(stdout: &[u8]) -> Vec<(String, String)> {
     files
 }
 
+/// Makes each temporary index name unique within the process.
+static NEXT_INDEX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A throwaway index holding HEAD plus every uncommitted change (staged, unstaged and
+/// untracked, never ignored files), so the user's real index is not written. It
+/// lives under the checkout's git dir and is removed when dropped.
+struct ChangesIndex {
+    path: PathBuf,
+}
+
+impl ChangesIndex {
+    fn build(cwd: &Path, home: &Path) -> Result<Self, String> {
+        let rel = git(
+            cwd,
+            home,
+            &[
+                "rev-parse",
+                "--git-path",
+                &format!(
+                    "hearth-review-index-{}-{}",
+                    std::process::id(),
+                    NEXT_INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                ),
+            ],
+        )?;
+        let path = if Path::new(&rel).is_absolute() {
+            PathBuf::from(rel)
+        } else {
+            cwd.join(rel)
+        };
+        let index = Self { path };
+        let has_head = local_command(cwd, home)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .output()
+            .map_err(|e| format!("Cannot run Git: {e}"))?
+            .status
+            .success();
+        if has_head {
+            index.run(cwd, home, &["read-tree", "HEAD"])?;
+        }
+        index.run(cwd, home, &["add", "-A"])?;
+        Ok(index)
+    }
+
+    fn command(&self, cwd: &Path, home: &Path) -> Command {
+        let mut command = local_command(cwd, home);
+        command.env("GIT_INDEX_FILE", &self.path);
+        command
+    }
+
+    fn run(&self, cwd: &Path, home: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+        let output = self
+            .command(cwd, home)
+            .args(args)
+            .output()
+            .map_err(|e| format!("Cannot run Git: {e}"))?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        Ok(output.stdout)
+    }
+}
+
+impl Drop for ChangesIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("lock"));
+    }
+}
+
+const RAW_DIFF_ARGS: [&str; 7] = [
+    "diff",
+    "--cached",
+    "--raw",
+    "-z",
+    "--no-abbrev",
+    "--no-renames",
+    "--no-ext-diff",
+];
+
+/// Reviews every uncommitted change in the checkout as the content a commit would
+/// hold (the "changes to commit"). The real index is not touched.
 pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
+    review_changes(cwd, home, false)
+}
+
+/// The review of what the real index holds (used by commit right after `add -A`).
+fn staged_review_of_index(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
+    review_changes(cwd, home, true)
+}
+
+fn review_changes(cwd: &Path, home: &Path, real_index: bool) -> Result<StagedReview, String> {
     let branch = git(cwd, home, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| {
         "Checkout is detached or Git is unavailable; select a branch and try again.".to_owned()
     })?;
@@ -283,25 +377,23 @@ pub fn staged_review(cwd: &Path, home: &Path) -> Result<StagedReview, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     };
-    let output = local_command(cwd, home)
-        .args([
-            "diff",
-            "--cached",
-            "--raw",
-            "-z",
-            "--no-abbrev",
-            "--no-renames",
-            "--no-ext-diff",
-        ])
-        .output()
-        .map_err(|e| format!("Cannot run Git: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Cannot review staged changes: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let identity = output.stdout;
+    let identity = if real_index {
+        let output = local_command(cwd, home)
+            .args(RAW_DIFF_ARGS)
+            .output()
+            .map_err(|e| format!("Cannot run Git: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Cannot review the changes: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        output.stdout
+    } else {
+        ChangesIndex::build(cwd, home)?
+            .run(cwd, home, &RAW_DIFF_ARGS)
+            .map_err(|e| format!("Cannot review the changes: {e}"))?
+    };
     let files = parse_raw_files(&identity)?;
     Ok(StagedReview {
         branch,
@@ -321,12 +413,22 @@ pub fn commit_staged(
         return Err("Enter a commit message.".into());
     }
     refuse_operation_in_progress(cwd, home)?;
-    let current = staged_review(cwd, home)?;
+    // Check staleness against a temporary index first, so a refusal leaves the real
+    // index untouched; then stage everything and check again (guards a late edit).
+    let preview = staged_review(cwd, home)?;
+    if preview.files.is_empty() {
+        return Err("There are no changes to commit.".into());
+    }
+    if &preview != review {
+        return Err("The changes moved since the review; review them again.".into());
+    }
+    git(cwd, home, &["add", "-A"])?;
+    let current = staged_review_of_index(cwd, home)?;
     if current.files.is_empty() {
-        return Err("There are no staged changes to commit.".into());
+        return Err("There are no changes to commit.".into());
     }
     if &current != review {
-        return Err("The staged review is stale; review the changes again.".into());
+        return Err("The changes moved since the review; review them again.".into());
     }
     let mut child = local_command(cwd, home)
         .args(["commit", "-F", "-"])
@@ -580,30 +682,28 @@ pub fn pr_draft(cwd: &Path, home: &Path) -> Result<PrDraft, String> {
     Ok(PrDraft { title, body })
 }
 
-/// What an agent is shown to draft a commit message: the staged files with
-/// their statuses and the staged patch, cut to `limit` bytes.
+/// What an agent is shown to draft a commit message: every uncommitted change with
+/// its status and the patch, cut to `limit` bytes. The real index is not touched.
 pub fn staged_context(cwd: &Path, home: &Path, limit: usize) -> Result<String, String> {
-    let files = git(
-        cwd,
-        home,
-        &[
-            "diff",
-            "--cached",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--name-status",
-        ],
-    )?;
+    let index = ChangesIndex::build(cwd, home)?;
+    let text = |args: &[&str]| -> Result<String, String> {
+        Ok(String::from_utf8_lossy(&index.run(cwd, home, args)?)
+            .trim()
+            .to_owned())
+    };
+    let files = text(&[
+        "diff",
+        "--cached",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-status",
+    ])?;
     if files.is_empty() {
-        return Err("There are no staged files to describe.".into());
+        return Err("There are no changes to describe.".into());
     }
-    let patch = git(
-        cwd,
-        home,
-        &["diff", "--cached", "--no-ext-diff", "--no-textconv"],
-    )?;
+    let patch = text(&["diff", "--cached", "--no-ext-diff", "--no-textconv"])?;
     Ok(format!(
-        "Staged files:\n{files}\n\nStaged patch:\n{}",
+        "Changed files:\n{files}\n\nPatch:\n{}",
         truncate_text(&patch, limit)
     ))
 }

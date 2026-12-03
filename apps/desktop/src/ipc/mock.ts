@@ -237,7 +237,7 @@ export function createMockIpc(options: Options = {}): Ipc {
       return { branch: "demo", head: null, files: [], stagedIdentity: [] };
     },
     async commitStaged() {
-      throw new Error("No staged files to commit.");
+      throw new Error("No changes to commit.");
     },
     async pendingPushReview() {
       return null;
