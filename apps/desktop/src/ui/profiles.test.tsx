@@ -95,3 +95,18 @@ test("Switch profile sends the edited draft and the header shows the new label",
   await waitFor(() => expect(startProfileSwitch).toHaveBeenCalledWith(thread.id, workId, "Continue please"));
   expect(await screen.findByText("Profile: Work")).toBeTruthy();
 });
+
+// Fails if Switch profile opens with nothing chosen (empty draft, "Continue as …").
+test("Switch profile opens with the first option chosen and its draft filled", async () => {
+  const mock = createMockIpc();
+  await mock.saveAgentProfiles("claude-code", [{ id: "", label: "Work", configDir: "~/.claude-work" }], null);
+  harness({ agentProfiles: mock.agentProfiles, draftProfileSwitch: mock.draftProfileSwitch, listThreads: mock.listThreads });
+  fireEvent.click(await screen.findByText("Fix flaky auth test"));
+  fireEvent.click(await screen.findByRole("button", { name: /Model:/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Switch profile/ }));
+  const dialog = await screen.findByRole("dialog");
+  const first = await within(dialog).findByRole("radio", { name: /./ });
+  await vi.waitFor(() => expect(first.getAttribute("aria-checked")).toBe("true"));
+  const box = within(dialog).getByLabelText("Hand-off message") as HTMLTextAreaElement;
+  await vi.waitFor(() => expect(box.value).not.toBe(""));
+});

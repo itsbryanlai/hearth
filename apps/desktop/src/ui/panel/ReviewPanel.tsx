@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { Changes, type ChangesFocus } from "../Changes";
-import { Icon } from "../kit";
+import { Icon, RadioGroup } from "../kit";
 import { ShipPanel } from "../ShipPanel";
 
 export type PanelTab = "changes" | "ship";
@@ -19,16 +19,29 @@ export function ReviewPanel({ threadId, tab, worktree, shipDisabled, request, on
   // Ship keeps what was typed and done while Changes is in front; it mounts on first use.
   const [shipSeen, setShipSeen] = useState(tab === "ship");
   if (tab === "ship" && !shipSeen) setShipSeen(true);
+  // Focus goes back to the control that opened the panel when it closes.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      if (opener && document.contains(opener)) opener.focus();
+    };
+  }, []);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && !e.defaultPrevented) {
+      e.stopPropagation();
+      onClose();
+    }
+  };
   return (
-    <aside className="panel" aria-label="Review">
+    <aside className="panel" aria-label="Review" onKeyDown={onKeyDown}>
       <div className="panel-head">
-        <div className="tabs" role="tablist" aria-label="Review">
+        <RadioGroup role="tablist" label="Review" className="tabs">
           {(["changes", "ship"] as const).map((name) => (
             <button key={name} type="button" role="tab" className="tab" aria-selected={tab === name} onClick={() => onTab(name)}>
               {name === "changes" ? "Changes" : "Ship"}
             </button>
           ))}
-        </div>
+        </RadioGroup>
         <button type="button" className="btn ghost icon" aria-label="Close panel" onClick={onClose}>
           <Icon name="x" />
         </button>
