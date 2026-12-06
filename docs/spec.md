@@ -66,7 +66,7 @@ Hearth is built so that none of that is possible:
 
 ### 4.1 Core concepts
 
-- **Project**: a local folder the user adds, usually a git repository. Worktrees and Ship need a git repository; in any other folder a thread works in the folder itself. Removing a project from Hearth deletes Hearth's records of it and its threads. The folder, its worktrees and branches stay on disk and are listed, so the user can remove them. Removal is refused while a thread of the project is running.
+- **Project**: a local folder the user adds, usually a git repository, either from the sidebar or by choosing a folder when starting a new thread. Worktrees and Ship need a git repository; in any other folder a thread works in the folder itself. Removing a project from Hearth deletes Hearth's records of it and its threads. The folder, its worktrees and branches stay on disk and are listed, so the user can remove them. Removal is refused while a thread of the project is running.
 - **Thread**: one conversation and unit of work in a project. It has a title, a working directory (repo root or its own worktree), and an ordered list of **turns**.
 - **Turn**: one user message, then the agent's streamed response (text, reasoning, tool calls, file edits, command runs, approvals). Each turn records **which agent and model** produced it.
 - **Agent session**: the live connection between a thread and one agent process. A thread can have several over its lifetime (after a model or agent switch). The Hearth transcript is the source of truth; agent sessions are disposable.
@@ -137,7 +137,7 @@ An adapter may support **profiles**: the user names several logins of the same a
 
 ### 4.5 Git
 
-- **New thread options**: "Work in repo" (current checkout) or "Work in new worktree" (default). Worktrees are created at `<repo>/../.hearth-worktrees/<repo>/<slug>` (configurable) on branch `hearth/<slug>` from a chosen base (default: current branch).
+- **New thread options**: the project (an existing one, or a folder chosen there, which is added as a project), then "Work in repo" (current checkout) or "Work in new worktree" (default). Worktrees are created at `<repo>/../.hearth-worktrees/<repo>/<slug>` (configurable) on branch `hearth/<slug>` from a chosen base (default: current branch).
 - **Diff panel**: the whole thread's diff against base, plus **per-turn diffs** (Hearth snapshots `git write-tree` of the worktree index at turn boundaries using a temporary index, so the real index is untouched). It has a side-by-side and unified toggle, file tree, and syntax highlighting.
 - **One-button ship**: **Commit** (message drafted by the thread's current agent, editable), then **Push** (`git push -u`), then **Open PR** (`gh pr create` with an agent-drafted, editable title and body; opens in the browser afterwards). Each step can also run on its own. Nothing is pushed or opened without an explicit click. Drafting runs only when the user clicks Draft, in a separate short-lived session of the thread's agent with every tool request denied; nothing is added to the transcript.
 - **Cleanup**: archiving a thread offers "remove worktree" (refuses if there are uncommitted changes unless confirmed) and "delete branch".
