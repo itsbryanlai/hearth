@@ -15,8 +15,12 @@ function availability(status: AgentStatus): string {
   }
 }
 
-export function NewThreadDialog({ projectId, onClose }: { projectId: string; onClose: () => void }) {
-  const project = useApp((s) => s.projects.find((p) => p.id === projectId));
+export function NewThreadDialog({ projectId: initialProjectId, onClose }: { projectId: string | null; onClose: () => void }) {
+  const projects = useApp((s) => s.projects);
+  const addProject = useApp((s) => s.addProject);
+  const chooseFolder = useApp((s) => s.chooseFolder);
+  const [projectId, setProjectId] = useState<string | null>(initialProjectId);
+  const [folderError, setFolderError] = useState("");
   const agents = useApp((s) => s.agents);
   const createThread = useApp((s) => s.createThread);
   const worktreeInfo = useApp((s) => s.worktreeInfo);
@@ -40,6 +44,7 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
 
   useEffect(() => {
     closed.current = false;
+    if (projectId === null) return;
     void worktreeInfo(projectId).then((result) => {
       if (closed.current) return;
       setInfo(result);
@@ -48,6 +53,25 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
     }).catch((error: unknown) => { if (!closed.current) setInfoError(String(error)); });
     return () => { closed.current = true; };
   }, [projectId, worktreeInfo]);
+
+  const CHOOSE = "__choose_folder__";
+  const selectProject = (id: string) => {
+    if (id === projectId) return;
+    setInfo(null);
+    setInfoError("");
+    setMode("repo");
+    setBase("");
+    setProjectId(id);
+  };
+  const onProjectChange = (value: string) => {
+    if (value !== CHOOSE) { setFolderError(""); selectProject(value); return; }
+    void chooseFolder().then(async (picked) => {
+      if (!picked) return;
+      const added = await addProject(picked);
+      setFolderError("");
+      selectProject(added.id);
+    }).catch((error: unknown) => setFolderError(error instanceof Error ? error.message : String(error)));
+  };
 
   const selectedAgent = agents.find((agent) => agent.id === agentId);
   const supportsProfiles = selectedAgent?.supportsProfiles === true;
@@ -62,7 +86,7 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
   const baseMissing = mode === "worktree" && !base.trim();
   const submit = () => {
     const selected = agents.find((agent) => agent.id === agentId);
-    if (creating.current || selected?.status.kind !== "ready" || info === null || baseMissing) return;
+    if (creating.current || selected?.status.kind !== "ready" || info === null || projectId === null || baseMissing) return;
     creating.current = true;
     setPending(true);
     setCreateError("");
@@ -81,11 +105,18 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
       footer={
         <>
           <button type="button" className="btn" disabled={pending} onClick={onClose}>Cancel</button>
-          <button type="button" className="btn accent" disabled={pending || !ready || info === null || baseMissing} onClick={submit}>Create thread</button>
+          <button type="button" className="btn accent" disabled={pending || !ready || info === null || projectId === null || baseMissing} onClick={submit}>Create thread</button>
         </>
       }
     >
-      <p className="dlg-lead">in {project?.name ?? projectId}</p>
+      <label className="dlg-field">Project
+        <select aria-label="Project" value={projectId ?? ""} onChange={(event) => onProjectChange(event.target.value)}>
+          {projectId === null ? <option value="" disabled>Choose a project</option> : null}
+          {projects.map((p) => <option key={p.id} value={p.id} title={p.path}>{p.name}</option>)}
+          <option value={CHOOSE}>Choose a folder…</option>
+        </select>
+        {folderError ? <span role="alert" className="dlg-err">{folderError}</span> : null}
+      </label>
       <div className="dlg-label" id="nt-agent">Agent</div>
       <RadioGroup label="Agent" className="dlg-opts">
         {agents.map((agent) => (
@@ -145,7 +176,7 @@ export function NewThreadDialog({ projectId, onClose }: { projectId: string; onC
           {info.reason ? <p className="dlg-lead">{info.reason}</p> : null}
           {info.isGit && !info.base ? <p className="dlg-lead">No usable current base commit. Choose a base for a worktree.</p> : null}
         </>
-      ) : infoError ? <p role="alert" className="dlg-err">{infoError}</p> : <p className="dlg-lead">Checking project…</p>}
+      ) : projectId === null ? null : infoError ? <p role="alert" className="dlg-err">{infoError}</p> : <p className="dlg-lead">Checking project…</p>}
       {createError ? <p role="alert" className="dlg-err">{createError}</p> : null}
     </Dialog>
   );

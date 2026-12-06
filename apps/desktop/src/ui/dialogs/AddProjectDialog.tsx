@@ -4,6 +4,7 @@ import { Dialog } from "../kit/Dialog";
 
 export function AddProjectDialog({ onClose }: { onClose: () => void }) {
   const addProject = useApp((s) => s.addProject);
+  const projects = useApp((s) => s.projects);
   const chooseFolder = useApp((s) => s.chooseFolder);
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -13,7 +14,8 @@ export function AddProjectDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await addProject(path.trim());
+      const project = await addProject(path.trim());
+      if (projects.some((p) => p.id === project.id)) throw new Error(`${project.name} is already in Hearth.`);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

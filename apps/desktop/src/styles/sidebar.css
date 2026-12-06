@@ -42,7 +42,7 @@
 .dlg-list { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.6; word-break: break-all; }
 .dlg-err { margin: 0; color: var(--danger); font-size: 12px; }
 .dlg-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
-.dlg-field input { width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--fg); font-size: 13px; }
+.dlg-field input, .dlg-field select { width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--fg); font-size: 13px; }
 .dlg-field .dlg-row { flex-wrap: nowrap; }
 .dlg-field .dlg-row input { flex: 1; min-width: 0; }
 .dlg-opts { display: grid; gap: 8px; }

@@ -382,6 +382,53 @@ test.each([
   },
 );
 
+// Fails if choosing another project in the dialog still creates the thread in the first one.
+test("new thread is created in the project chosen in the dialog", async () => {
+  const { ipc } = fakeIpc();
+  ipc.listProjects.mockResolvedValue([{ id: "p", name: "proj", path: "/work/proj" }, { id: "q", name: "other", path: "/work/other" }]);
+  ipc.createThread.mockResolvedValue(THREAD);
+  render(<App store={createAppStore(ipc)} />);
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "Project" }), { target: { value: "q" } });
+  await vi.waitFor(() => expect(ipc.worktreeInfo).toHaveBeenCalledWith("q"));
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Create thread" })).not.toHaveProperty("disabled", true));
+  fireEvent.click(screen.getByRole("button", { name: "Create thread" }));
+  await vi.waitFor(() => expect(ipc.createThread).toHaveBeenCalledWith("q", CLAUDE.id, null, null));
+});
+
+// Fails if "Choose a folder…" does not add the picked folder as a project and create the thread there.
+test("choosing a folder in the dialog adds it as a project and creates the thread there", async () => {
+  const { ipc } = fakeIpc();
+  ipc.chooseFolder.mockResolvedValue("/work/new");
+  ipc.addProject.mockResolvedValue({ id: "n", name: "new", path: "/work/new" });
+  ipc.createThread.mockResolvedValue(THREAD);
+  render(<App store={createAppStore(ipc)} />);
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "Project" }), { target: { value: "__choose_folder__" } });
+  await vi.waitFor(() => expect(ipc.addProject).toHaveBeenCalledWith("/work/new"));
+  await vi.waitFor(() => expect(ipc.worktreeInfo).toHaveBeenCalledWith("n"));
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Create thread" })).not.toHaveProperty("disabled", true));
+  fireEvent.click(screen.getByRole("button", { name: "Create thread" }));
+  await vi.waitFor(() => expect(ipc.createThread).toHaveBeenCalledWith("n", CLAUDE.id, null, null));
+});
+
+// Fails if a cancelled or failed folder panel changes the selected project.
+test.each([
+  { name: "cancel", pick: async () => null, alert: false },
+  { name: "error", pick: async () => { throw new Error("panel failed"); }, alert: true },
+])("a $name in the folder panel keeps the selected project", async ({ pick, alert }) => {
+  const { ipc } = fakeIpc();
+  ipc.chooseFolder.mockImplementation(pick);
+  render(<App store={createAppStore(ipc)} />);
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
+  const select = await screen.findByRole("combobox", { name: "Project" });
+  fireEvent.change(select, { target: { value: "__choose_folder__" } });
+  await vi.waitFor(() => expect(ipc.chooseFolder).toHaveBeenCalled());
+  if (alert) expect((await screen.findByRole("alert")).textContent).toBe("panel failed");
+  await vi.waitFor(() => expect((select as HTMLSelectElement).value).toBe("p"));
+  expect(ipc.addProject).not.toHaveBeenCalled();
+});
+
 // Fails if a single ready agent bypasses the directory choice or the selected base.
 test.each([
   { mode: "worktree", expected: "topic" },
