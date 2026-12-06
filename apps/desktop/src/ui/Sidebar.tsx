@@ -22,7 +22,7 @@ function underParents(list: ThreadSummary[]): ThreadSummary[] {
 
 const STATUS_TEXT = { approval: "needs approval", running: "working", idle: "" } as const;
 
-type DialogState = { kind: "new"; projectId: string } | { kind: "usage" } | { kind: "settings" } | { kind: "project" } | { kind: "remove"; projectId: string } | null;
+type DialogState = { kind: "new"; projectId: string | null } | { kind: "usage" } | { kind: "settings" } | { kind: "project" } | { kind: "remove"; projectId: string } | null;
 
 export function Sidebar() {
   const projects = useApp((s) => s.projects);
@@ -46,7 +46,7 @@ export function Sidebar() {
     <nav className="sidebar" aria-label="Projects">
       <div className="sb-top"><span className="brand">Hearth</span></div>
       <div className="sb-actions">
-        <button type="button" className="btn strong" disabled={!activeProject || agents.length === 0} onClick={() => activeProject && setDialog({ kind: "new", projectId: activeProject.id })}>
+        <button type="button" className="btn strong" disabled={agents.length === 0} onClick={() => setDialog({ kind: "new", projectId: activeProject?.id ?? null })}>
           <Icon name="plus" /> New thread
         </button>
       </div>
